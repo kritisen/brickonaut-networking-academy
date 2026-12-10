@@ -12,7 +12,10 @@
   // Free roam is on by default. `freeRoamSet` records that the player chose a value in Settings (see migrateSettings).
   // `journeySpeed` multiplies the holo-sim journey autoplay pace (1 = the default pace).
   // `analytics` = Settings → Share anonymous usage stats (see js/analytics.js). Saves from before it get the default (on).
-  var DEFAULT_SETTINGS = { freeRoam: true, freeRoamSet: false, muted: false, music: true, sfx: true, musicVol: 0.5, sfxVol: 0.8, motion: 'auto', journeySpeed: 1, analytics: true };
+  // `analyticsConsent` = the player's explicit answer: 'granted' | 'denied' | null (never answered; the EU/UK prompt
+  // asks). The switch and the prompt both write it, and `analytics` always follows a non-null answer.
+  var DEFAULT_SETTINGS = { freeRoam: true, freeRoamSet: false, muted: false, music: true, sfx: true, musicVol: 0.5, sfxVol: 0.8, motion: 'auto', journeySpeed: 1, analytics: true, analyticsConsent: null };
+  var CONSENTS = ['granted', 'denied'];
   var MOTIONS = ['auto', 'reduce', 'full'];
   var JOURNEY_SPEEDS = [1, 1.5, 2];
 
@@ -28,13 +31,16 @@
     var bool = function (k) { return typeof st[k] === 'boolean' ? st[k] : DEFAULT_SETTINGS[k]; };
     var vol = function (k) { var v = st[k]; return typeof v === 'number' && isFinite(v) ? Math.max(0, Math.min(1, v)) : DEFAULT_SETTINGS[k]; };
     var chosen = st.freeRoamSet === true && typeof st.freeRoam === 'boolean';
+    // Saves from before the consent field: a switch turned off (the default was on) was an explicit "no"; a switch
+    // still on was never answered, so EU/UK players get asked once.
+    var consent = CONSENTS.indexOf(st.analyticsConsent) >= 0 ? st.analyticsConsent : st.analytics === false ? 'denied' : null;
     return {
       freeRoam: chosen ? st.freeRoam : DEFAULT_SETTINGS.freeRoam, freeRoamSet: chosen,
       muted: bool('muted'), music: bool('music'), sfx: bool('sfx'),
       musicVol: vol('musicVol'), sfxVol: vol('sfxVol'),
       motion: MOTIONS.indexOf(st.motion) >= 0 ? st.motion : DEFAULT_SETTINGS.motion,
       journeySpeed: JOURNEY_SPEEDS.indexOf(st.journeySpeed) >= 0 ? st.journeySpeed : DEFAULT_SETTINGS.journeySpeed,
-      analytics: bool('analytics')
+      analytics: consent ? consent === 'granted' : DEFAULT_SETTINGS.analytics, analyticsConsent: consent
     };
   }
 
@@ -138,6 +144,9 @@
     var next = {}; Object.keys(store.state.settings).forEach(function (x) { next[x] = store.state.settings[x]; });
     next[k] = v;
     if (k === 'freeRoam') next.freeRoamSet = true;     // an explicit choice, kept from now on
+    // the usage-stats switch is an explicit answer too (non-booleans are ignored and coerced away below)
+    if (k === 'analytics' && typeof v === 'boolean') next.analyticsConsent = v ? 'granted' : 'denied';
+    if (k === 'analyticsConsent' && v === null) next.analytics = DEFAULT_SETTINGS.analytics;   // back to "not answered"
     store.state.settings = migrateSettings(next);
     if (!(opts && opts.noSave)) store.save();
     return store.state.settings[k];

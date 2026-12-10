@@ -307,10 +307,10 @@ MOBILE_AUDIT.md       phone audit: what was wrong before the mobile pass and wha
 
 The published game can collect usage stats with Google Analytics 4 (GA4), to see which worlds, topics and journeys people play and where they get stuck. No personal data from the game is sent. Nothing is collected unless all of these are true:
 
-- a Measurement ID is set in `js/analytics-config.js`. The published site's id (`G-J2B84TBCR9`, a public identifier) is set there. An empty id turns analytics off completely: no Google script, no requests.
+- a Measurement ID is set in `js/analytics-config.js`. The published site's id (`G-KP2BVV7B7M`, a public identifier) is set there. An empty id turns analytics off completely: no Google script, no requests.
 - the page is served over http(s). Opening `index.html` from disk (`file://`) never sends anything.
 - your browser sends neither [Global Privacy Control](https://globalprivacycontrol.org/) nor Do Not Track
-- *Settings → Share anonymous usage stats* is on. It's on by default and saved with your progress. Switching it off stops all further events and sets Google's consent for analytics storage to denied. If it's off when the game loads, the Google script isn't loaded at all.
+- you allow it. Outside the EU/UK that's *Settings → Share anonymous usage stats*, which is on by default and saved with your progress. In the EU/EEA, the UK and Switzerland the game asks first (see below). Switching it off stops all further events and sets Google's consent for analytics storage to denied. If it's off when the game loads, the Google script isn't loaded at all.
 
 **What the game sends:** one `page_view` per visit, plus these events. Each has only the params listed, and they are numbers, true/false or short internal ids. The `page_view` carries the page address without its query string or hash, the fixed title "Brickonaut Networking Academy", and an empty referrer, so the site you came from isn't passed on.
 
@@ -332,11 +332,25 @@ The published game can collect usage stats with Google Analytics 4 (GA4), to see
 
 If an ad blocker or a network failure stops the Google script, the game carries on, works offline and stops queueing events.
 
-**EU/UK note:** Consent Mode only tells Google what's allowed. It doesn't collect anyone's consent. The usage-stats switch is on by default, and in some places (for example under EU/UK cookie rules) analytics cookies need consent *before* they're set. If that applies to you as the site owner, add a consent prompt or default the switch to off.
+**Note for site owners:** Consent Mode only tells Google what's allowed; the in-game prompt is what collects consent, and only where the time-zone heuristic says EU/EEA/UK/CH. Elsewhere the switch is on by default. If your own situation needs consent from everyone first, default the switch to off.
+
+### EU/EEA, UK and Switzerland: asked first
+
+<img src="screenshots/45-consent-prompt.jpg" alt="Title screen with a small card at the bottom left: Share anonymous usage stats? Helps improve the game. No personal data from the game is sent. Details, No, Yes" width="560"> <img src="screenshots/mobile/11-consent-prompt.jpg" alt="The same card across the bottom of a phone's title screen, below Begin training" width="200">
+
+If your browser's time zone is in the EU/EEA, the UK or Switzerland, a small card at the bottom of the title screen asks *Share anonymous usage stats?* with **Yes**, **No** and **Details** (this section). Until you answer, nothing is loaded or sent: no Google script, no cookies, no events, not even the page view. **Yes** tells Google analytics storage is granted and then sends the one page view; **No** sends nothing. Your answer is saved with your progress (and in exported saves), so you're asked once. *Settings → Share anonymous usage stats* shows the same answer and changes it at any time. Saves from before the prompt that had the switch turned off count as a No.
+
+The card is not a blocking pop-up. It shows on the title screen, and on wider screens also on the galaxy map; it never shows during a mission, over a dialog, or (on phones) over the map's mission card. It's never shown when analytics is off anyway (no id, `file://`, Global Privacy Control or Do Not Track).
+
+**How the game decides to ask:** from the time zone your browser reports (`Intl.DateTimeFormat().resolvedOptions().timeZone`), with no network lookup. Every `Europe/*` zone asks, except zones only used outside the EU/EEA/UK/CH (Russia, Belarus, Turkey, Ukraine and Moldova). So do the EU/EEA zones outside `Europe/*`: Iceland, the Canary Islands, Madeira, the Azores, the Faroe Islands, Svalbard, Cyprus (`Asia/Nicosia`, `Asia/Famagusta`) and the EU's overseas regions such as Réunion and Martinique. Western Balkan zones (e.g. `Europe/Belgrade`) also ask, because some EU countries' zones are aliases of them; it errs on the side of asking. This is a heuristic: a VPN or a laptop set to another time zone can be wrong either way.
+
+**Google's region default:** separately, the game sets a Consent Mode default for the EEA, the UK and Switzerland (by country code: `analytics_storage`, `ad_storage`, `ad_user_data` and `ad_personalization` all denied, `wait_for_update: 500`) before the global default. Google applies it from its own lookup of your IP address, so both layers apply: a visitor whose IP is in that region but whose time zone isn't (and so isn't asked) gets analytics storage denied, which means no analytics cookies. If you said Yes in the game, that wins.
+
+Everyone else gets the switch on by default, as before.
 
 ### Measurement ID and forks
 
-`js/analytics-config.js` holds `var GA_MEASUREMENT_ID = 'G-J2B84TBCR9';`, the GA4 web stream for the published site. **If you fork or re-host the game**, replace it with your own stream's id or blank it (`''`). Otherwise your copy reports into this property.
+`js/analytics-config.js` holds `var GA_MEASUREMENT_ID = 'G-KP2BVV7B7M';`, the GA4 web stream for the published site. **If you fork or re-host the game**, replace it with your own stream's id or blank it (`''`). Otherwise your copy reports into this property.
 
 ### Setting up a GA4 property (site owner)
 

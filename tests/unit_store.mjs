@@ -161,7 +161,7 @@ const plain = (o) => JSON.parse(JSON.stringify(o));   // copy out of the vm real
 
 test('settings migration: old save with muted:true keeps mute-all, turns music + SFX on at default volume', () => {
   const { store } = boot(OLD_SETTINGS_SAVE({ freeRoam: true, muted: true, motion: 'reduce' }));
-  assert.deepEqual(plain(store.state.settings), { freeRoam: true, freeRoamSet: false, muted: true, music: true, sfx: true, musicVol: 0.5, sfxVol: 0.8, motion: 'reduce', journeySpeed: 1, analytics: true });
+  assert.deepEqual(plain(store.state.settings), { freeRoam: true, freeRoamSet: false, muted: true, music: true, sfx: true, musicVol: 0.5, sfxVol: 0.8, motion: 'reduce', journeySpeed: 1, analytics: true, analyticsConsent: null });
 });
 
 test('settings migration: old save with muted:false plays music and SFX', () => {
@@ -174,7 +174,7 @@ test('settings migration: old save with muted:false plays music and SFX', () => 
 
 test('settings migration: corrupt or missing values are coerced, unknown keys dropped', () => {
   const { store } = boot(OLD_SETTINGS_SAVE({ muted: 'yes', music: 1, sfx: false, musicVol: 'loud', sfxVol: 7, motion: 'warp', evil: '<script>' }));
-  assert.deepEqual(plain(store.state.settings), { freeRoam: true, freeRoamSet: false, muted: false, music: true, sfx: false, musicVol: 0.5, sfxVol: 1, motion: 'auto', journeySpeed: 1, analytics: true });
+  assert.deepEqual(plain(store.state.settings), { freeRoam: true, freeRoamSet: false, muted: false, music: true, sfx: false, musicVol: 0.5, sfxVol: 1, motion: 'auto', journeySpeed: 1, analytics: true, analyticsConsent: null });
   const { store: s2 } = boot(OLD_SETTINGS_SAVE(null));
   assert.deepEqual(plain(s2.state.settings), plain(s2.DEFAULT_SETTINGS));
   const { store: s3 } = boot(OLD_SETTINGS_SAVE([1, 2]));
@@ -580,6 +580,60 @@ test('migrations compose: a save from before music, ship and journeys loads with
   store.save();
   const again = boot(undefined, mem).store.state;
   assert.equal(again.journeys.dns.done, 1); assert.deepEqual(plain(again.ship), { tier: 1, repairs: 0 }); assert.equal(again.settings.musicVol, 0.5);
+});
+
+// ---------------------------------------------------------------- usage-stats consent (analyticsConsent)
+test('consent migration: saves from before it keep working; switch off = denied, switch on = not answered yet', () => {
+  const on = boot(OLD_SETTINGS_SAVE({ freeRoam: true, muted: true, analytics: true })).store.state.settings;
+  assert.equal(on.analyticsConsent, null); assert.equal(on.analytics, true); assert.equal(on.muted, true);
+  const off = boot(OLD_SETTINGS_SAVE({ analytics: false })).store.state.settings;
+  assert.equal(off.analyticsConsent, 'denied'); assert.equal(off.analytics, false);
+  const none = boot(OLD_SETTINGS_SAVE({ muted: false })).store.state.settings;
+  assert.equal(none.analyticsConsent, null); assert.equal(none.analytics, true);
+  assert.equal(boot().store.state.settings.analyticsConsent, null, 'fresh saves start unanswered');
+});
+
+test('consent migration: bad values are coerced; an answer always wins over a stale switch value', () => {
+  for (const bad of ['yes', true, 1, 'GRANTED', {}, ['granted']]) {
+    const s = boot(OLD_SETTINGS_SAVE({ analyticsConsent: bad })).store.state.settings;
+    assert.equal(s.analyticsConsent, null, JSON.stringify(bad)); assert.equal(s.analytics, true);
+  }
+  const g = boot(OLD_SETTINGS_SAVE({ analytics: false, analyticsConsent: 'granted' })).store.state.settings;
+  assert.deepEqual([g.analytics, g.analyticsConsent], [true, 'granted']);
+  const d = boot(OLD_SETTINGS_SAVE({ analytics: true, analyticsConsent: 'denied' })).store.state.settings;
+  assert.deepEqual([d.analytics, d.analyticsConsent], [false, 'denied']);
+});
+
+test('consent: the switch and the answer stay in step, and both persist', () => {
+  const mem = new Map();
+  const { store } = boot(undefined, mem);
+  store.setting('analyticsConsent', 'denied');
+  assert.deepEqual([store.state.settings.analytics, store.state.settings.analyticsConsent], [false, 'denied']);
+  store.setting('analytics', true);
+  assert.deepEqual([store.state.settings.analytics, store.state.settings.analyticsConsent], [true, 'granted']);
+  store.setting('analytics', false);
+  assert.deepEqual([store.state.settings.analytics, store.state.settings.analyticsConsent], [false, 'denied']);
+  store.setting('analytics', 'nope');
+  assert.deepEqual([store.state.settings.analytics, store.state.settings.analyticsConsent], [false, 'denied'], 'non-booleans change nothing');
+  store.setting('analyticsConsent', 'granted');
+  const again = boot(undefined, mem).store.state.settings;
+  assert.deepEqual([again.analytics, again.analyticsConsent], [true, 'granted']);
+});
+
+test('consent: export / import round-trips the answer; reset keeps it', () => {
+  const { store } = boot();
+  store.setting('analyticsConsent', 'denied');
+  const json = store.exportJSON();
+  assert.equal(JSON.parse(json).settings.analyticsConsent, 'denied');
+  store.setting('analyticsConsent', 'granted');
+  store.importJSON(json);
+  assert.deepEqual([store.state.settings.analytics, store.state.settings.analyticsConsent], [false, 'denied']);
+  store.reset();
+  assert.equal(store.state.settings.analyticsConsent, 'denied');
+  // an export from before the field imports as "not answered" (switch on) or "denied" (switch off)
+  const old = JSON.parse(json); delete old.settings.analyticsConsent; old.settings.analytics = true;
+  store.importJSON(JSON.stringify(old));
+  assert.equal(store.state.settings.analyticsConsent, null);
 });
 
 let failed = 0;

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Headless browser smoke test + screenshot capture.
-// Usage: node tests/smoke_browser.mjs [--chrome /path/to/chrome] [--no-shots] [--mobile-only] [--mobile-audit]
+// Usage: node tests/smoke_browser.mjs [--chrome /path/to/chrome] [--no-shots] [--mobile-only] [--mobile-audit] [--consent-only]
 //   --mobile-only   only the phone viewport pass (tests/mobile_checks.mjs) on a seeded save; --mobile-audit reports, never fails
 // Opens index.html over file://, plays real missions through the keyboard, fails on any console error
 // or uncaught exception, and saves screenshots to screenshots/.
@@ -10,7 +10,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, dirname, normalize, extname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { mobilePass, mobileAudioPass } from './mobile_checks.mjs';
+import { mobilePass, mobileAudioPass, consentMobilePass, CONSENT_COVERS } from './mobile_checks.mjs';
 import { isGoogleUrl, GOOGLE_BLOCK_PATTERNS } from './google_hosts.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -25,6 +25,7 @@ const onlyArg = args.indexOf('--shots-only');          // e.g. --shots-only 19,2
 const ONLY = onlyArg >= 0 ? args[onlyArg + 1].split(',') : null;
 const MOBILE_AUDIT = args.includes('--mobile-audit');
 const MOBILE_ONLY = MOBILE_AUDIT || args.includes('--mobile-only');
+const CONSENT_ONLY = args.includes('--consent-only');   // only the EU/UK usage-stats prompt pass (consentPass)
 let VW = 1440;
 const PORT = 9300 + Math.floor(Math.random() * 500);
 const shotDir = join(root, 'screenshots');
@@ -405,6 +406,143 @@ async function analyticsRealIdProbe() {
   } finally { googleProbe = null; server.close(); }
 }
 
+// The EU/EEA/UK/CH usage-stats prompt, over http with a fixed test Measurement ID and the browser's time zone forced
+// with CDP (Emulation.setTimezoneOverride). Every Google request is collected separately here and must be blocked
+// before it leaves the browser (none at all until the player says yes). Europe/Berlin: the card shows on the title
+// and the desktop map (never in a mission, never over Begin / Launch / the mission card), keyboard No and mouse Yes
+// both work and persist across reloads, and the Settings switch shows and changes the same answer.
+// America/Chicago: no card, analytics loads as before. Then the phone sizes (tests/mobile_checks.mjs).
+const CONSENT_ID = 'G-TEST12345';
+const CONSENT_STATE = `(() => { const c = document.getElementById('consent'), dl = window.dataLayer ? [...window.dataLayer].map((a) => [...a]) : null;
+  return { shown: !c.hidden && c.getClientRects().length > 0, status: ONA.analytics.status(), wanted: ONA.analytics.wanted(),
+    consent: ONA.store.state.settings.analyticsConsent, analytics: ONA.store.state.settings.analytics,
+    saved: ((JSON.parse(localStorage.getItem('ona.progress.v1') || '{}').settings) || {}).analyticsConsent ?? null,
+    screen: ONA.game.screen, tz: Intl.DateTimeFormat().resolvedOptions().timeZone, bodyClass: document.body.classList.contains('consent-on'),
+    active: document.activeElement ? (document.activeElement.id || document.activeElement.className || document.activeElement.tagName) : null,
+    inCard: c.contains(document.activeElement),
+    gtag: [...document.scripts].filter((s) => /googletagmanager/.test(s.src)).length,
+    order: dl ? dl.map((a) => a[0] === 'event' ? a[1] : a[0] === 'consent' ? a[1] + ':' + (a[2].region ? 'region' : a[2].analytics_storage) : a[0]) : null }; })()`;
+async function clickAt(sel) {
+  const p = await evaluate(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x: p.x, y: p.y, button: 'left', clickCount: 1 });
+}
+async function consentPass(H) {
+  const server = await startServer(CONSENT_ID);
+  const url = `http://127.0.0.1:${server.address().port}/`;
+  const title = `!!(window.ONA && ONA.game && ONA.game.screen === 'title')`;
+  const reload = async () => { await send('Page.reload'); await waitFor(title); await sleep(700); };
+  const fail = (m, st) => problems.push('consent prompt: ' + m + (st ? ' ' + JSON.stringify(st) : ''));
+  const covers = (sels) => evaluate(CONSENT_COVERS(sels));
+  googleProbe = new Map();
+  const report = {};
+  try {
+    await send('Emulation.setTimezoneOverride', { timezoneId: 'Europe/Berlin' });
+    await viewport(1440, 900);
+    await send('Page.navigate', { url }); await waitFor(title); await sleep(700);
+    // 1. first visit: asked, nothing loaded, nothing queued, no Google request
+    let st = await evaluate(CONSENT_STATE);
+    if (st.tz !== 'Europe/Berlin' || !st.shown || st.status !== 'ask' || st.wanted || st.consent !== null || st.order || st.gtag || googleProbe.size || !st.bodyClass)
+      fail('Europe/Berlin first visit should ask and send nothing', st);
+    if (st.inCard) fail('the card must never take focus by itself', st);
+    const a11y = await evaluate(`(() => { const c = document.getElementById('consent'), a = c.querySelector('.consent-more');
+      return { label: document.getElementById(c.getAttribute('aria-labelledby'))?.textContent, desc: document.getElementById(c.getAttribute('aria-describedby'))?.textContent,
+        modal: c.getAttribute('aria-modal'), role: c.getAttribute('role'), tag: c.tagName, href: a.href, target: a.target, rel: a.rel, outsideApp: !document.getElementById('app').contains(c),
+        sizes: [...c.querySelectorAll('button, a')].map((n) => { const r = n.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; }),
+        text: c.textContent.replace(/\\s+/g, ' ').trim() }; })()`);
+    if (a11y.label !== 'Share anonymous usage stats?' || a11y.desc !== 'Helps improve the game. No personal data from the game is sent.' || a11y.modal || a11y.tag !== 'ASIDE' ||
+      a11y.href !== 'https://github.com/kritisen/brickonaut-networking-academy#privacy' || a11y.target !== '_blank' || !/noopener/.test(a11y.rel) || !a11y.outsideApp ||
+      a11y.sizes.length !== 3 || a11y.sizes.some(([w, h]) => w < 44 || h < 44)) fail('card markup / a11y wrong', a11y);
+    const cov = await covers(['#btn-begin', '.title-copy', '.title-foot > span']);
+    if (cov.length) fail('card covers the title: ' + cov.join(', '));
+    await shot('45-consent-prompt');
+    report.desktopTitle = st.status;
+    // 2. keyboard: Tab from Begin reaches Details, No, Yes in order, and Tab moves on out of the card (no trap)
+    await evaluate(`document.getElementById('btn-begin').focus(); true`);
+    const seen = [];
+    for (let i = 0; i < 12 && seen.length < 4; i++) { await key('Tab'); const s = await evaluate(CONSENT_STATE); if (s.inCard || seen.length) seen.push(s.inCard ? s.active : 'out'); }
+    if (seen.join() !== 'consent-more,consent-no,consent-yes,out') fail('Tab order through the card wrong (want Details, No, Yes, then out): ' + seen.join());
+    // 3. keyboard No: Enter on No answers No only (the title's Enter-to-start must not fire), nothing sent
+    await evaluate(`document.getElementById('consent-no').focus(); true`);
+    await key('Enter'); await sleep(400);
+    st = await evaluate(CONSENT_STATE);
+    if (st.shown || st.screen !== 'title' || st.consent !== 'denied' || st.saved !== 'denied' || st.analytics !== false || st.status !== 'off' || st.order || st.gtag || googleProbe.size || st.inCard || st.bodyClass)
+      fail('keyboard No should hide the card, save denied, stay on the title and send nothing', st);
+    if (st.active !== 'btn-begin') fail('after answering, focus should go to Begin training', st);
+    await reload();
+    st = await evaluate(CONSENT_STATE);
+    if (st.shown || st.status !== 'off' || st.consent !== 'denied' || st.order || googleProbe.size) fail('No should persist across a reload', st);
+    // 4. Settings switch shows the answer (off) and is the same value
+    await evaluate(`ONA.store.setting('analyticsConsent', null); true`); await reload();
+    st = await evaluate(CONSENT_STATE);
+    if (!st.shown || st.status !== 'ask') fail('a cleared answer should ask again', st);
+    // mission: hidden under the briefing and during questions; back on the (desktop) map it returns, clear of the card
+    await key('Enter'); await waitFor(`ONA.game.screen === 'map'`); await sleep(500);
+    st = await evaluate(CONSENT_STATE);
+    if (!st.shown) fail('the card should show on the desktop galaxy map', st);
+    const mapCov = await covers(['#mission-card', '#btn-launch', '#topbar .nav-btn', '#topbar .icon-btn']);
+    if (mapCov.length) fail('card covers the map controls: ' + mapCov.join(', '));
+    const legend = await evaluate(`getComputedStyle(document.querySelector('.map-legend')).visibility`);
+    if (legend !== 'hidden') fail('map legend should step aside while the card is up: ' + legend);
+    await evaluate(`ONA.game.startRun(ONA.util.level(1), 'mission'); true`); await sleep(1200);
+    if ((await evaluate(CONSENT_STATE)).shown) fail('card shown over the mission briefing');
+    await clearDialogs(); await waitFor(`!!document.querySelector('#q-body')`); await sleep(300);
+    if ((await evaluate(CONSENT_STATE)).shown) fail('card shown during a mission');
+    await evaluate(`ONA.game.run = null; ONA.game.show('map'); true`); await sleep(400);
+    if (!(await evaluate(CONSENT_STATE)).shown) fail('card should come back on the map after the mission');
+    // Settings: the switch reads off while unanswered; switching it on answers yes (and the card goes)
+    await evaluate(`document.querySelector('#topbar .settings-btn').click(); true`); await waitFor('ONA.game.modalOpen'); await sleep(200);
+    const sw = await evaluate(`({ checked: document.getElementById('set-analytics').checked, cardHidden: document.getElementById('consent').hidden,
+      note: document.getElementById('set-analytics').closest('label').textContent })`);
+    if (sw.checked || !sw.cardHidden || !/Nothing is sent until you switch this on/.test(sw.note)) fail('Settings switch should read off (unanswered) and the card hide under the modal', sw);
+    const beforeSw = googleProbe.size;
+    await evaluate(`document.getElementById('set-analytics').click(); ONA.game.closeModal(); true`); await sleep(500);
+    st = await evaluate(CONSENT_STATE);
+    if (st.shown || st.consent !== 'granted' || st.saved !== 'granted' || !st.wanted || st.gtag !== 1 || googleProbe.size !== beforeSw + 1) fail('switching on in Settings should answer yes and load analytics once', st);
+    // 5. mouse Yes: consent update granted → one page_view; the gtag attempt is blocked in the browser
+    await evaluate(`ONA.store.setting('analyticsConsent', null); true`); await reload();
+    const beforeYes = googleProbe.size;
+    st = await evaluate(CONSENT_STATE);
+    if (!st.shown || st.order || st.gtag) fail('asked again before Yes, with nothing queued', st);
+    await clickAt('#consent-yes'); await sleep(300);
+    st = await evaluate(CONSENT_STATE);
+    const wantOrder = 'default:region,default:granted,update:granted,set,js,config,page_view';
+    if (st.shown || st.consent !== 'granted' || st.saved !== 'granted' || st.screen !== 'title' || st.gtag !== 1 || (st.order || []).join() !== wantOrder)
+      fail('mouse Yes should hide the card, save granted, push consent update granted and then one page_view (' + wantOrder + ')', st);
+    await waitFor(`ONA.analytics.status() === 'failed'`); await sleep(300);   // the blocked script fired onerror
+    const yesReqs = [...googleProbe.values()].slice(beforeYes);
+    if (yesReqs.length !== 1 || !yesReqs.every((r) => r.blocked && !r.reached)) fail('Yes should try gtag.js exactly once, blocked: ' + JSON.stringify(yesReqs));
+    await reload();
+    st = await evaluate(CONSENT_STATE);
+    if (st.shown || st.consent !== 'granted' || (st.order || []).join() !== wantOrder) fail('Yes should persist across a reload (no card, loads straight away)', st);
+    await key('Enter'); await waitFor(`ONA.game.screen === 'map'`); await sleep(300);   // the game still works
+    // 6. America/Chicago: never asked; loads as before (switch on by default)
+    await send('Emulation.setTimezoneOverride', { timezoneId: 'America/Chicago' });
+    await evaluate(`ONA.store.setting('analyticsConsent', null); true`); await reload();
+    st = await evaluate(CONSENT_STATE);
+    if (st.tz !== 'America/Chicago' || st.shown || st.status === 'ask' || !st.wanted || st.gtag !== 1 || (st.order || []).join() !== 'default:region,default:granted,set,js,config,page_view')
+      fail('America/Chicago should never ask and load as before', st);
+    await key('Enter'); await waitFor(`ONA.game.screen === 'map'`); await sleep(300);
+    if ((await evaluate(CONSENT_STATE)).shown) fail('America/Chicago: no card on the map either');
+    report.chicago = st.status;
+    // 7. phones (Europe/Berlin, unanswered)
+    await send('Emulation.setTimezoneOverride', { timezoneId: 'Europe/Berlin' });
+    await evaluate(`ONA.store.setting('analyticsConsent', null); ONA.store.setting('freeRoam', true); true`); await reload();
+    const beforePhones = googleProbe.size;
+    const phones = await consentMobilePass(H);
+    report.phoneChecks = Object.keys(phones).length;
+    if (googleProbe.size !== beforePhones) fail('phone pass (unanswered) made Google requests');
+    const leaked = [...googleProbe.values()].filter((r) => !r.blocked || r.reached);
+    if (leaked.length) fail('a Google request was not blocked: ' + JSON.stringify(leaked));
+    report.googleAttempts = googleProbe.size; report.allBlocked = !leaked.length;
+    console.log('Consent prompt:', JSON.stringify(report));
+    return phones;
+  } finally {
+    googleProbe = null; server.close();
+    await send('Emulation.setTimezoneOverride', { timezoneId: 'America/Chicago' });
+    await viewport(1440, 900);
+  }
+}
+
 try {
   await connect();
   await send('Runtime.enable'); await send('Log.enable'); await send('Page.enable');
@@ -412,6 +550,8 @@ try {
   // Keep the headless page focused + visible: a CDP-dispatched Escape can otherwise flip document.hidden,
   // which (correctly) suspends audio and throttles timers, and would make focus/timing checks flaky.
   await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+  // A fixed time zone outside the EU/UK consent region, whatever the machine's own (consentPass switches it).
+  await send('Emulation.setTimezoneOverride', { timezoneId: 'America/Chicago' });
   await viewport(1440, 900);
   const url = pathToFileURL(join(root, 'index.html')).href;
   await send('Page.navigate', { url });
@@ -422,7 +562,7 @@ try {
   console.log('Loaded', url);
   await sleep(900);
   const H = { send, evaluate, sleep, shot, waitFor, clearDialogs, answer, problems, key };
-  if (MOBILE_ONLY) {
+  if (MOBILE_ONLY && !CONSENT_ONLY) {
     // seed a little history so the Repair Bay, Captain's Log and debrief have content
     await evaluate(`ONA.store.setting('freeRoam', true); true`); await key('Enter'); await sleep(400);
     for (const [lvl, acc] of [[1, 0.7], [2, 0.6], [4, 0.75]]) {
@@ -438,7 +578,7 @@ try {
     if (!MOBILE_AUDIT) console.log('Mobile audio (taps, plus labelled keyboard-N checks):', JSON.stringify(await mobileAudioPass(H)));
   }
   full: {
-  if (MOBILE_ONLY) break full;
+  if (MOBILE_ONLY || CONSENT_ONLY) break full;
   await shot('01-title');
   // Autoplay rules: no AudioContext may exist before the first user gesture.
   const preGesture = await evaluate(AUDIO_STATE);
@@ -1093,8 +1233,8 @@ try {
   console.log('Mobile pass:', Object.keys(mob).length, 'screen checks');
   console.log('Mobile audio (taps, plus labelled keyboard-N checks):', JSON.stringify(await mobileAudioPass(H)));
   }
-  await analyticsHttpPass();
-  await analyticsRealIdProbe();
+  if (!CONSENT_ONLY) { await analyticsHttpPass(); await analyticsRealIdProbe(); }
+  if (CONSENT_ONLY || !MOBILE_ONLY) console.log('Mobile consent pass:', Object.keys(await consentPass(H)).length, 'screen checks');
 } catch (e) {
   problems.push('driver: ' + e.message);
 } finally {

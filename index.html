@@ -130,6 +130,15 @@
 
   <div id="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div id="modal-body" class="modal-box glass corners"></div></div>
   <div id="toasts" aria-live="polite"></div>
+  <!-- EU/EEA/UK/CH usage-stats prompt (js/game.js syncConsent): a small non-modal card on the title / map only -->
+  <aside id="consent" class="consent glass corners" aria-labelledby="consent-q" aria-describedby="consent-desc" hidden>
+    <p class="consent-text"><b id="consent-q">Share anonymous usage stats?</b> <span id="consent-desc">Helps improve the game. No personal data from the game is sent.</span></p>
+    <div class="consent-actions">
+      <a class="consent-more" href="https://github.com/kritisen/brickonaut-networking-academy#privacy" target="_blank" rel="noopener noreferrer">Details<span class="sr-only"> about usage stats (opens in a new tab)</span></a>
+      <button type="button" class="btn" id="consent-no">No</button>
+      <button type="button" class="btn primary" id="consent-yes">Yes</button>
+    </div>
+  </aside>
   <button id="sound-chip" class="sound-chip" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4zM16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg>Tap for sound</button>
   <div id="ship-live" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
   <canvas id="fx" aria-hidden="true"></canvas>

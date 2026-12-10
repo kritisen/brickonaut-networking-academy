@@ -1212,3 +1212,30 @@ table.best .star-ico { width: 15px; height: 15px; }
 }
 .sound-chip[hidden] { display: none; }
 .sound-chip svg { width: 18px; height: 18px; fill: none; stroke: var(--cyan); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+/* EU/EEA/UK/CH usage-stats prompt (js/game.js syncConsent): a small non-modal card, bottom left, on the title and
+   (wide screens only) the galaxy map. Never shown during a mission or under a dialog / modal; 44 px targets. */
+.consent {
+  position: fixed; z-index: 30; left: max(20px, env(safe-area-inset-left)); bottom: max(20px, env(safe-area-inset-bottom));
+  width: min(380px, calc(100vw - 40px)); padding: 14px 16px 12px; display: grid; gap: 8px; font-size: 14px;
+  animation: toastIn .35s var(--ease);
+}
+.consent[hidden] { display: none; }
+.consent-text { margin: 0; color: var(--muted); line-height: 1.45; }
+.consent-text b { display: block; margin-bottom: 2px; color: var(--text); font-size: 15px; }
+.consent-actions { display: flex; align-items: center; gap: 8px; }
+.consent-more { margin-right: auto; min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; padding: 0 4px; color: var(--cyan); font-weight: 600; text-underline-offset: 3px; }
+.consent .btn { min-height: 44px; min-width: 72px; padding: 0 18px; }
+.consent a:focus-visible, .consent .btn:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+/* the map legend sits bottom left too: step aside while the card is up */
+body.consent-on[data-screen="map"] .map-legend { visibility: hidden; }
+/* phones: a full-width card at the bottom; the title scrolls so nothing is ever hidden behind it */
+@media (max-width: 900px), (max-height: 500px) {
+  .consent { left: max(8px, env(safe-area-inset-left)); right: max(8px, env(safe-area-inset-right)); bottom: max(8px, env(safe-area-inset-bottom)); width: auto; padding: 12px 14px 10px; font-size: 13.5px; }
+  body.consent-on #screen-title { padding-bottom: calc(var(--consent-h, 130px) + 12px); }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  /* landscape: under the planet on the left, clear of the copy and Begin on the right */
+  .consent { right: auto; width: min(360px, 44vw); }
+  body.consent-on #screen-title { padding-bottom: 0; }
+}

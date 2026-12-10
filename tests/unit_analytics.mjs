@@ -12,7 +12,7 @@ import { isGoogleUrl, googleHost, GOOGLE_BLOCK_PATTERNS } from './google_hosts.m
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const TEST_ID = 'G-TEST12345';
 
-// opts: { id, protocol, gpc, dnt, saved, mem }
+// opts: { id, protocol, gpc, dnt, saved, mem, tz }   tz = the browser's IANA time zone (default: outside the EU/UK)
 function boot(opts = {}) {
   const mem = opts.mem || new Map();
   if (opts.saved !== undefined) mem.set('ona.progress.v1', opts.saved);
@@ -23,6 +23,8 @@ function boot(opts = {}) {
     localStorage: { getItem: (k) => (mem.has(k) ? mem.get(k) : null), setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) },
     location: { protocol: opts.protocol || 'https:', host: 'example.github.io', pathname: '/game/', search: '?player=someone', hash: '#map' },
     navigator: { globalPrivacyControl: opts.gpc, doNotTrack: opts.dnt },
+    // the time zone the consent-region heuristic reads (never the machine's own)
+    Intl: opts.intl || { DateTimeFormat: () => ({ resolvedOptions: () => ({ timeZone: opts.tz ?? 'America/Chicago' }) }) },
     // a referrer with another site's query string and a page title: neither may reach GA
     document: { head, referrer: 'https://other.example/search?q=private+words', title: 'Some other title', createElement: (tag) => ({ tagName: tag.toUpperCase() }) }
   };
@@ -120,9 +122,15 @@ test('with an id over https: one async gtag script, ad consent denied, clean pag
   assert.equal(t.scripts[0].async, true);
   assert.equal(t.scripts[0].src, 'https://www.googletagmanager.com/gtag/js?id=' + TEST_ID);
   const c = t.calls();
-  const consent = c.find((x) => x[0] === 'consent' && x[1] === 'default');
+  const defaults = c.filter((x) => x[0] === 'consent' && x[1] === 'default');
+  assert.equal(defaults.length, 2, 'a region default, then the global default');
+  const [region, consent] = defaults;
+  assert.deepEqual(plain(region[2]), { analytics_storage: 'denied', ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied',
+    region: plain(t.A.CONSENT_REGIONS), wait_for_update: 500 });
   assert.deepEqual(plain(consent[2]), { analytics_storage: 'granted', ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied' });
+  assert.ok(c.indexOf(region) < c.indexOf(consent), 'region default comes before the global default');
   assert.ok(c.indexOf(consent) < c.findIndex((x) => x[0] === 'config'), 'consent default comes before config');
+  assert.equal(c.filter((x) => x[0] === 'consent' && x[1] === 'update').length, 0, 'outside the consent region: no update at boot');
   const config = c.find((x) => x[0] === 'config');
   assert.equal(config[1], TEST_ID);
   assert.equal(config[2].page_location, 'https://example.github.io/game/', 'no query string or hash');
@@ -307,6 +315,151 @@ test('no request is ever made to Google without an id (all hosts, all statuses)'
     t.A.track('game_start');
     assert.equal(t.scripts.filter((s) => isGoogleUrl(s.src || '')).length, 0, JSON.stringify(o));
   }
+});
+
+// ---------------------------------------------------------------- EU/EEA/UK/CH consent prompt
+const EU = 'Europe/Berlin';
+
+test('region heuristic: EU/EEA/UK/CH time zones ask; clearly non-EU Europe/* and the rest of the world do not', () => {
+  const { A } = boot();
+  for (const tz of ['Europe/Berlin', 'Europe/London', 'Europe/Dublin', 'Europe/Paris', 'Europe/Zurich', 'Europe/Oslo', 'Europe/Vaduz',
+    'Europe/Lisbon', 'Europe/Helsinki', 'Europe/Mariehamn', 'Europe/Ljubljana', 'Europe/Belgrade', 'Europe/Isle_of_Man', 'Europe/Nicosia',
+    'Atlantic/Reykjavik', 'Atlantic/Canary', 'Atlantic/Madeira', 'Atlantic/Azores', 'Atlantic/Faroe', 'Arctic/Longyearbyen',
+    'Asia/Nicosia', 'Asia/Famagusta', 'Indian/Reunion', 'America/Martinique', 'GB', 'Eire']) {
+    assert.equal(A._inConsentZone(tz), true, tz);
+  }
+  for (const tz of ['Europe/Moscow', 'Europe/Kaliningrad', 'Europe/Minsk', 'Europe/Istanbul', 'Europe/Kyiv', 'Europe/Kiev', 'Europe/Chisinau',
+    'America/Chicago', 'America/New_York', 'Asia/Kolkata', 'Asia/Tokyo', 'Australia/Sydney', 'Africa/Cairo', 'Atlantic/Bermuda',
+    'UTC', 'Etc/UTC', 'Etc/GMT+1', '', null, undefined, 42, 'Europe', 'Europe/', 'europe/berlin']) {
+    assert.equal(A._inConsentZone(tz), false, String(tz));
+  }
+  assert.equal(boot({ tz: EU }).A.consentRegion(), true);
+  assert.equal(boot({ tz: 'America/Chicago' }).A.consentRegion(), false);
+  // a broken Intl never throws and never asks
+  const broken = boot({ id: TEST_ID, intl: { DateTimeFormat: () => { throw new Error('no Intl'); } } });
+  assert.equal(broken.A.consentRegion(), false);
+  assert.equal(broken.A.status(), 'on');
+});
+
+test('GA region default lists the EEA, UK and Switzerland', () => {
+  const { A } = boot();
+  const r = new Set(A.CONSENT_REGIONS);
+  for (const c of ['AT', 'BE', 'BG', 'HR', 'CY', 'CZ', 'DK', 'EE', 'FI', 'FR', 'DE', 'GR', 'HU', 'IE', 'IT', 'LV', 'LT', 'LU', 'MT', 'NL',
+    'PL', 'PT', 'RO', 'SK', 'SI', 'ES', 'SE', 'IS', 'LI', 'NO', 'GB', 'CH']) assert.ok(r.has(c), c);
+  for (const c of ['US', 'RU', 'TR', 'UA', 'IN', 'UK', 'EU']) assert.ok(!r.has(c), c);
+  for (const c of A.CONSENT_REGIONS) assert.match(c, /^[A-Z]{2}$/);
+});
+
+test('consent region, unanswered: status ask, nothing loaded, no consent granted, no events', () => {
+  const t = boot({ id: TEST_ID, tz: EU });
+  assert.equal(t.A.status(), 'ask');
+  assert.equal(t.A.wanted(), false, 'the Settings switch shows off until they say yes');
+  assert.equal(t.scripts.length, 0);
+  assert.equal(t.sandbox.dataLayer, undefined, 'no consent call, no page_view, nothing queued');
+  for (const n of ['game_start', 'world_start', 'settings_change']) assert.equal(t.A.track(n, {}), false);
+  t.A.sync(); t.A.sync();
+  assert.equal(t.sandbox.dataLayer, undefined);
+  assert.equal(t.store.state.settings.analyticsConsent, null, 'syncing never answers for the player');
+});
+
+test('consent region, Yes: consent update granted, then exactly one page_view, then events', () => {
+  const t = boot({ id: TEST_ID, tz: EU });
+  t.store.setting('analyticsConsent', 'granted'); t.A.sync();
+  assert.equal(t.A.status(), 'on');
+  assert.equal(t.scripts.length, 1);
+  const c = t.calls();
+  const iRegion = c.findIndex((x) => x[0] === 'consent' && x[1] === 'default' && x[2].region);
+  const iGlobal = c.findIndex((x) => x[0] === 'consent' && x[1] === 'default' && !x[2].region);
+  const iUpdate = c.findIndex((x) => x[0] === 'consent' && x[1] === 'update');
+  const iConfig = c.findIndex((x) => x[0] === 'config');
+  const iPv = c.findIndex((x) => x[0] === 'event' && x[1] === 'page_view');
+  assert.ok(iRegion >= 0 && iRegion < iGlobal && iGlobal < iUpdate && iUpdate < iConfig && iConfig < iPv, JSON.stringify([iRegion, iGlobal, iUpdate, iConfig, iPv]));
+  assert.deepEqual(plain(c[iUpdate]), ['consent', 'update', { analytics_storage: 'granted' }]);
+  assert.equal(t.pageViews().length, 1);
+  assert.equal(t.A.track('game_start'), true);
+  assert.deepEqual(plain(t.events()), [['event', 'game_start', {}]]);
+  t.A.sync();
+  assert.equal(t.pageViews().length, 1, 'still one page_view');
+  assert.equal(t.calls().filter((x) => x[0] === 'consent' && x[1] === 'update').length, 1);
+});
+
+test('consent region, No: nothing loaded or sent, now or on the next visit', () => {
+  const t = boot({ id: TEST_ID, tz: EU });
+  t.store.setting('analyticsConsent', 'denied'); t.A.sync();
+  assert.equal(t.A.status(), 'off');
+  assert.equal(t.A.track('game_start'), false);
+  assert.equal(t.scripts.length, 0);
+  assert.equal(t.sandbox.dataLayer, undefined);
+  const again = boot({ id: TEST_ID, tz: EU, mem: t.mem });
+  assert.equal(again.A.status(), 'off', 'answered: not asked again');
+  assert.equal(again.sandbox.dataLayer, undefined);
+});
+
+test('consent region, Yes saved: the next visit loads straight away, with the consent update', () => {
+  const first = boot({ id: TEST_ID, tz: EU });
+  first.store.setting('analyticsConsent', 'granted');
+  const t = boot({ id: TEST_ID, tz: EU, mem: first.mem });
+  assert.equal(t.A.status(), 'on');
+  assert.equal(t.pageViews().length, 1);
+  assert.deepEqual(plain(t.calls().filter((x) => x[0] === 'consent' && x[1] === 'update')), [['consent', 'update', { analytics_storage: 'granted' }]]);
+});
+
+test('consent region: the Settings switch and the prompt answer are the same value', () => {
+  const t = boot({ id: TEST_ID, tz: EU });
+  t.store.setting('analytics', true); t.A.sync();             // switching it on in Settings answers yes
+  assert.equal(t.store.state.settings.analyticsConsent, 'granted');
+  assert.equal(t.A.wanted(), true); assert.equal(t.A.status(), 'on'); assert.equal(t.pageViews().length, 1);
+  t.store.setting('analytics', false); t.A.sync();            // and off answers no: storage denied, events stop
+  assert.equal(t.store.state.settings.analyticsConsent, 'denied');
+  assert.equal(t.A.status(), 'off'); assert.equal(t.A.wanted(), false);
+  assert.deepEqual(plain(t.calls().at(-1)), ['consent', 'update', { analytics_storage: 'denied' }]);
+  assert.equal(t.A.track('game_start'), false);
+  t.store.setting('analyticsConsent', 'granted'); t.A.sync(); // the prompt's Yes flips the switch back on
+  assert.equal(t.store.state.settings.analytics, true);
+  assert.deepEqual(plain(t.calls().at(-1)), ['consent', 'update', { analytics_storage: 'granted' }]);
+  assert.equal(t.pageViews().length, 1);
+});
+
+test('outside the consent region: unchanged (on by default, never asks, the switch still turns it off)', () => {
+  const t = boot({ id: TEST_ID, tz: 'America/Chicago' });
+  assert.equal(t.store.state.settings.analyticsConsent, null);
+  assert.equal(t.A.status(), 'on'); assert.equal(t.A.wanted(), true);
+  assert.equal(t.pageViews().length, 1);
+  assert.equal(t.A.track('game_start'), true);
+  t.store.setting('analytics', false); t.A.sync();
+  assert.equal(t.A.status(), 'off'); assert.equal(t.A.wanted(), false);
+  assert.equal(t.store.state.settings.analyticsConsent, 'denied');
+});
+
+test('never asks when analytics is inactive anyway: no id, file://, GPC, DNT', () => {
+  for (const [why, o] of [['no-id', {}], ['file', { id: TEST_ID, protocol: 'file:' }], ['gpc', { id: TEST_ID, gpc: true }], ['dnt', { id: TEST_ID, dnt: '1' }]]) {
+    const t = boot({ ...o, tz: EU });
+    assert.equal(t.A.status(), why);
+    assert.equal(t.sandbox.dataLayer, undefined, why);
+  }
+});
+
+test('consent region, old save with the switch off: treated as No (not asked)', () => {
+  const old = JSON.stringify({ version: 1, settings: { analytics: false }, xp: 0, levels: {}, questions: {}, sessions: [] });
+  const t = boot({ id: TEST_ID, tz: EU, saved: old });
+  assert.equal(t.A.status(), 'off');
+  const on = JSON.stringify({ version: 1, settings: { analytics: true }, xp: 0, levels: {}, questions: {}, sessions: [] });
+  assert.equal(boot({ id: TEST_ID, tz: EU, saved: on }).A.status(), 'ask', 'switch still on (the old default): asked once');
+});
+
+test('game wiring: the prompt card exists with Yes / No / Details and is hidden by default', () => {
+  const html = readFileSync(join(root, 'index.html'), 'utf8');
+  const card = html.match(/<aside id="consent"[\s\S]*?<\/aside>/);
+  assert.ok(card, 'consent card in index.html');
+  assert.match(card[0], /\shidden>/);
+  assert.match(card[0], /Share anonymous usage stats\?/);
+  assert.match(card[0], /No personal data from the game is sent\./);
+  assert.match(card[0], /id="consent-yes"[^>]*>Yes</);
+  assert.match(card[0], /id="consent-no"[^>]*>No</);
+  assert.match(card[0], /href="https:\/\/github\.com\/kritisen\/brickonaut-networking-academy#privacy"/);
+  assert.ok(html.indexOf('id="consent"') > html.indexOf('</main>'), 'outside #app (never inert with the screens)');
+  const game = readFileSync(join(root, 'js/game.js'), 'utf8');
+  assert.match(game, /store\.setting\('analyticsConsent', yes \? 'granted' : 'denied'\)/);
 });
 
 let failed = 0;
