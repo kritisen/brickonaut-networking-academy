@@ -48,9 +48,9 @@
   var PAGE_TITLE = 'Brickonaut Networking Academy';
 
   // GA Consent Mode region default (ISO 3166-1 codes, matched by Google against the visitor's IP): EU member states,
-  // the EU's outermost regions that have their own codes, the rest of the EEA (IS, LI, NO), the UK and Switzerland.
+  // the EU regions that have their own codes (the outermost regions, Åland), the rest of the EEA (IS, LI, NO), the UK and Switzerland.
   var CONSENT_REGIONS = ['AT', 'BE', 'BG', 'HR', 'CY', 'CZ', 'DK', 'EE', 'FI', 'FR', 'DE', 'GR', 'HU', 'IE', 'IT', 'LV', 'LT',
-    'LU', 'MT', 'NL', 'PL', 'PT', 'RO', 'SK', 'SI', 'ES', 'SE', 'GF', 'GP', 'MQ', 'RE', 'YT', 'MF', 'IS', 'LI', 'NO', 'GB', 'CH'];
+    'LU', 'MT', 'NL', 'PL', 'PT', 'RO', 'SK', 'SI', 'ES', 'SE', 'GF', 'GP', 'MQ', 'RE', 'YT', 'MF', 'AX', 'IS', 'LI', 'NO', 'GB', 'CH'];
 
   // The in-game prompt is decided from the browser's IANA time zone alone (no network geolocation): every Europe/*
   // zone, except those that are only used by countries clearly outside the EU/EEA/UK/CH (Russia, Belarus, Turkey,
@@ -59,10 +59,13 @@
   // of them, so they err on the side of asking. A heuristic: a VPN or a travelling laptop can be wrong either way;
   // GA's IP-based region default (CONSENT_REGIONS) is the second layer.
   var NON_EU_EUROPE = /^Europe\/(Moscow|Kaliningrad|Samara|Volgograd|Saratov|Ulyanovsk|Astrakhan|Kirov|Minsk|Istanbul|Kiev|Kyiv|Simferopol|Uzhgorod|Zaporozhye|Chisinau|Tiraspol)$/;
-  var EU_ZONES_OUTSIDE_EUROPE = ['Atlantic/Reykjavik', 'Atlantic/Canary', 'Atlantic/Madeira', 'Atlantic/Azores', 'Atlantic/Faroe',
+  // Outside Europe/*: Iceland, Spain (Canaries; Ceuta & Melilla = Africa/Ceuta), Portugal (Madeira, Azores), the Faroes,
+  // Norway (Jan Mayen, Svalbard), Cyprus, France's outermost regions (Réunion, Mayotte, Guadeloupe, Martinique,
+  // French Guiana, Saint-Martin), old country aliases, and the legacy European rule zones (CET, MET, WET, EET).
+  var EU_ZONES_OUTSIDE_EUROPE = ['Atlantic/Reykjavik', 'Atlantic/Canary', 'Africa/Ceuta', 'Atlantic/Madeira', 'Atlantic/Azores', 'Atlantic/Faroe',
     'Atlantic/Faeroe', 'Atlantic/Jan_Mayen', 'Arctic/Longyearbyen', 'Asia/Nicosia', 'Asia/Famagusta', 'Indian/Reunion', 'Indian/Mayotte',
     'America/Guadeloupe', 'America/Martinique', 'America/Cayenne', 'America/Marigot',
-    'GB', 'GB-Eire', 'Eire', 'Iceland', 'Portugal', 'Poland'];
+    'GB', 'GB-Eire', 'Eire', 'Iceland', 'Portugal', 'Poland', 'CET', 'MET', 'WET', 'EET'];
   function inConsentZone(tz) {
     if (typeof tz !== 'string' || !tz) return false;
     if (/^Europe\/[A-Za-z_]+(\/[A-Za-z_]+)?$/.test(tz)) return !NON_EU_EUROPE.test(tz);

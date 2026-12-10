@@ -325,11 +325,12 @@ test('region heuristic: EU/EEA/UK/CH time zones ask; clearly non-EU Europe/* and
   for (const tz of ['Europe/Berlin', 'Europe/London', 'Europe/Dublin', 'Europe/Paris', 'Europe/Zurich', 'Europe/Oslo', 'Europe/Vaduz',
     'Europe/Lisbon', 'Europe/Helsinki', 'Europe/Mariehamn', 'Europe/Ljubljana', 'Europe/Belgrade', 'Europe/Isle_of_Man', 'Europe/Nicosia',
     'Atlantic/Reykjavik', 'Atlantic/Canary', 'Atlantic/Madeira', 'Atlantic/Azores', 'Atlantic/Faroe', 'Arctic/Longyearbyen',
-    'Asia/Nicosia', 'Asia/Famagusta', 'Indian/Reunion', 'America/Martinique', 'GB', 'Eire']) {
+    'Africa/Ceuta', 'Atlantic/Jan_Mayen', 'Asia/Nicosia', 'Asia/Famagusta', 'Indian/Reunion', 'Indian/Mayotte', 'America/Martinique',
+    'America/Guadeloupe', 'America/Cayenne', 'America/Marigot', 'GB', 'Eire', 'CET', 'WET']) {
     assert.equal(A._inConsentZone(tz), true, tz);
   }
   for (const tz of ['Europe/Moscow', 'Europe/Kaliningrad', 'Europe/Minsk', 'Europe/Istanbul', 'Europe/Kyiv', 'Europe/Kiev', 'Europe/Chisinau',
-    'America/Chicago', 'America/New_York', 'Asia/Kolkata', 'Asia/Tokyo', 'Australia/Sydney', 'Africa/Cairo', 'Atlantic/Bermuda',
+    'America/Chicago', 'America/New_York', 'Asia/Kolkata', 'Asia/Tokyo', 'Australia/Sydney', 'Africa/Cairo', 'Africa/Casablanca', 'Atlantic/Bermuda',
     'UTC', 'Etc/UTC', 'Etc/GMT+1', '', null, undefined, 42, 'Europe', 'Europe/', 'europe/berlin']) {
     assert.equal(A._inConsentZone(tz), false, String(tz));
   }
@@ -345,7 +346,8 @@ test('GA region default lists the EEA, UK and Switzerland', () => {
   const { A } = boot();
   const r = new Set(A.CONSENT_REGIONS);
   for (const c of ['AT', 'BE', 'BG', 'HR', 'CY', 'CZ', 'DK', 'EE', 'FI', 'FR', 'DE', 'GR', 'HU', 'IE', 'IT', 'LV', 'LT', 'LU', 'MT', 'NL',
-    'PL', 'PT', 'RO', 'SK', 'SI', 'ES', 'SE', 'IS', 'LI', 'NO', 'GB', 'CH']) assert.ok(r.has(c), c);
+    'PL', 'PT', 'RO', 'SK', 'SI', 'ES', 'SE', 'IS', 'LI', 'NO', 'GB', 'CH',
+    'AX', 'GF', 'GP', 'MQ', 'RE', 'YT', 'MF']) assert.ok(r.has(c), c);
   for (const c of ['US', 'RU', 'TR', 'UA', 'IN', 'UK', 'EU']) assert.ok(!r.has(c), c);
   for (const c of A.CONSENT_REGIONS) assert.match(c, /^[A-Z]{2}$/);
 });
