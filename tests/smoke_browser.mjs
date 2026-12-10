@@ -531,6 +531,28 @@ async function consentPass(H) {
     const phones = await consentMobilePass(H);
     report.phoneChecks = Object.keys(phones).length;
     if (googleProbe.size !== beforePhones) fail('phone pass (unanswered) made Google requests');
+    // 8. Europe/Berlin, unanswered, but analytics inactive anyway: GPC, DNT, file:// never show the card or load anything
+    await viewport(1440, 900);
+    const beforeOff = googleProbe.size;
+    report.inactive = {};
+    for (const [name, js, want] of [['gpc', `Object.defineProperty(Navigator.prototype, 'globalPrivacyControl', { get: () => true, configurable: true });`, 'gpc'],
+      ['dnt', `Object.defineProperty(Navigator.prototype, 'doNotTrack', { get: () => '1', configurable: true });`, 'dnt']]) {
+      const { identifier } = await send('Page.addScriptToEvaluateOnNewDocument', { source: js });
+      try {
+        await evaluate(`ONA.store.setting('analyticsConsent', null); true`); await reload();
+        st = await evaluate(CONSENT_STATE);
+        if (st.tz !== 'Europe/Berlin' || st.shown || st.status !== want || st.wanted || st.gtag || st.order || st.bodyClass)
+          fail(`Europe/Berlin with ${name.toUpperCase()} on: no card, nothing loaded`, st);
+        report.inactive[name] = st.status;
+      } finally { await send('Page.removeScriptToEvaluateOnNewDocument', { identifier }); }
+    }
+    await send('Page.navigate', { url: pathToFileURL(join(root, 'index.html')).href }); await waitFor(title); await sleep(500);
+    await evaluate(`ONA.store.setting('analyticsConsent', null); true`); await reload();
+    st = await evaluate(CONSENT_STATE);
+    if (st.tz !== 'Europe/Berlin' || st.shown || st.status !== 'file' || st.wanted || st.gtag || st.order || st.bodyClass)
+      fail('Europe/Berlin over file://: no card, nothing loaded', st);
+    report.inactive.file = st.status;
+    if (googleProbe.size !== beforeOff) fail('GPC / DNT / file:// made Google requests');
     const leaked = [...googleProbe.values()].filter((r) => !r.blocked || r.reached);
     if (leaked.length) fail('a Google request was not blocked: ' + JSON.stringify(leaked));
     report.googleAttempts = googleProbe.size; report.allBlocked = !leaked.length;
