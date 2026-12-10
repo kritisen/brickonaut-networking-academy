@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import { isGoogleUrl, googleHost, GOOGLE_BLOCK_PATTERNS } from './google_hosts.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const TEST_ID = 'G-TEST12345';
@@ -22,7 +23,8 @@ function boot(opts = {}) {
     localStorage: { getItem: (k) => (mem.has(k) ? mem.get(k) : null), setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) },
     location: { protocol: opts.protocol || 'https:', host: 'example.github.io', pathname: '/game/', search: '?player=someone', hash: '#map' },
     navigator: { globalPrivacyControl: opts.gpc, doNotTrack: opts.dnt },
-    document: { head, createElement: (tag) => ({ tagName: tag.toUpperCase() }) }
+    // a referrer with another site's query string and a page title: neither may reach GA
+    document: { head, referrer: 'https://other.example/search?q=private+words', title: 'Some other title', createElement: (tag) => ({ tagName: tag.toUpperCase() }) }
   };
   sandbox.window = sandbox; sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
@@ -35,11 +37,12 @@ function boot(opts = {}) {
   ONA.store.init();
   ONA.analytics.sync();                         // what boot does (game.init → applySettings)
   const calls = () => (sandbox.dataLayer || []).map((a) => Array.from(a));
-  const events = () => calls().filter((c) => c[0] === 'event');
-  return { ONA, A: ONA.analytics, store: ONA.store, sandbox, scripts, calls, events, mem };
+  const events = () => calls().filter((c) => c[0] === 'event' && c[1] !== 'page_view');
+  const pageViews = () => calls().filter((c) => c[0] === 'event' && c[1] === 'page_view');
+  return { ONA, A: ONA.analytics, store: ONA.store, sandbox, scripts, calls, events, pageViews, mem };
 }
 const plain = (o) => JSON.parse(JSON.stringify(o));
-const GOOGLE = /googletagmanager|google-analytics/;
+
 
 const tests = [];
 const test = (name, fn) => tests.push([name, fn]);
@@ -125,8 +128,57 @@ test('http (local server) also works; events are queued with their params', () =
 test('unknown events are dropped', () => {
   const t = boot({ id: TEST_ID });
   assert.equal(t.A.track('purchase', { value: 9 }), false);
-  assert.equal(t.A.track('page_view'), false, 'page_view comes from config only');
+  assert.equal(t.A.track('page_view'), false, 'track() cannot send another page_view');
   assert.equal(t.events().length, 0);
+  assert.equal(t.pageViews().length, 1);
+});
+
+const PAGE = { page_location: 'https://example.github.io/game/', page_title: 'Brickonaut Networking Academy', page_referrer: '' };
+
+test('page view: automatic one off, exactly one explicit page_view with clean page fields', () => {
+  const t = boot({ id: TEST_ID });
+  const config = t.calls().find((x) => x[0] === 'config');
+  assert.equal(config[2].send_page_view, false, 'automatic page view is off');
+  for (const k of Object.keys(PAGE)) assert.equal(config[2][k], PAGE[k], 'config ' + k);
+  const pv = t.pageViews();
+  assert.equal(pv.length, 1, 'exactly one page_view');
+  assert.deepEqual(plain(pv[0][2]), PAGE);
+  const c = t.calls();
+  assert.ok(c.findIndex((x) => x[0] === 'config') < c.findIndex((x) => x[0] === 'event' && x[1] === 'page_view'), 'page_view after config');
+  // referrer and real title never appear anywhere in the dataLayer
+  const all = JSON.stringify(plain(t.calls()));
+  assert.ok(!/other\.example|private|Some other title|player=someone|#map/.test(all), 'referrer, title, query or hash leaked: ' + all);
+  // more syncs, toggles and events don't add page views
+  t.A.sync(); t.A.track('game_start');
+  t.store.setting('analytics', false); t.A.sync(); t.store.setting('analytics', true); t.A.sync();
+  assert.equal(t.pageViews().length, 1, 'still one page_view');
+});
+
+test('page view: none at all when analytics is off for any reason', () => {
+  const first = boot({ id: TEST_ID }); first.store.setting('analytics', false);
+  for (const [why, t] of [['no-id', boot()], ['file', boot({ id: TEST_ID, protocol: 'file:' })], ['gpc', boot({ id: TEST_ID, gpc: true })],
+    ['dnt', boot({ id: TEST_ID, dnt: '1' })], ['off', boot({ id: TEST_ID, mem: first.mem })]]) {
+    assert.equal(t.A.status(), why);
+    assert.equal(t.pageViews().length, 0, why);
+    assert.equal(t.calls().length, 0, why);
+  }
+});
+
+test('Google host classifier: parsed hostname, subdomains included', () => {
+  for (const u of ['https://www.googletagmanager.com/gtag/js?id=G-X', 'https://region1.google-analytics.com/g/collect?v=2',
+    'https://www.google-analytics.com/g/collect', 'https://analytics.google.com/g/collect', 'https://www.google.com/g/collect',
+    'https://google.com/', 'https://stats.g.doubleclick.net/j/collect', 'https://ad.doubleclick.net/x', 'https://www.googleadservices.com/pagead/conversion',
+    'https://pagead2.googlesyndication.com/x', 'https://www.gstatic.com/x.js', 'https://fonts.googleapis.com/css', 'https://www.google.co.uk/x',
+    'https://www.google.de/x', 'https://WWW.GOOGLE.COM./g/collect']) {
+    assert.ok(isGoogleUrl(u), 'should be Google: ' + u);
+  }
+  assert.equal(googleHost('https://region1.google-analytics.com/g/collect'), 'region1.google-analytics.com');
+  for (const u of ['file:///x/index.html', 'http://127.0.0.1:9000/', 'https://kritisen.github.io/brickonaut-networking-academy/',
+    'https://docs.databricks.com/aws/en/security/network/', 'https://notgoogle.com/', 'https://google.com.evil.example/',
+    'https://example.com/?u=https://www.google-analytics.com/', 'data:text/plain,google.com', 'not a url']) {
+    assert.ok(!isGoogleUrl(u), 'should not be Google: ' + u);
+  }
+  assert.ok(GOOGLE_BLOCK_PATTERNS.includes('*://*.google-analytics.com/*') && GOOGLE_BLOCK_PATTERNS.includes('*://*.google.com/*'));
 });
 
 test('toggle off: no further events and analytics_storage denied; back on: granted again', () => {
@@ -239,7 +291,7 @@ test('no request is ever made to Google without an id (all hosts, all statuses)'
   for (const o of [{}, { protocol: 'http:' }, { protocol: 'file:' }, { gpc: true }, { dnt: '1' }]) {
     const t = boot(o);
     t.A.track('game_start');
-    assert.equal(t.scripts.filter((s) => GOOGLE.test(s.src || '')).length, 0, JSON.stringify(o));
+    assert.equal(t.scripts.filter((s) => isGoogleUrl(s.src || '')).length, 0, JSON.stringify(o));
   }
 });
 

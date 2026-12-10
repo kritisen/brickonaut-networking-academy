@@ -115,7 +115,7 @@ On phones, every later tap or key press keeps trying to unlock audio until the b
 
 **Accessibility:** contrast is tuned for a dark UI. If your OS has *reduce motion* turned on, the game respects it (no starfield motion, shake, or particles). You can override that in Settings. Reduced motion doesn't turn the music off. It softens the rhythmic pulse and the filter sweeps instead.
 
-**Usage stats:** *Settings → Share anonymous usage stats* (on by default) lets the published game send anonymous gameplay events. Switch it off and nothing more is sent. See [Privacy](#privacy).
+**Usage stats:** *Settings → Share anonymous usage stats* (on by default) lets the published game send gameplay events to Google Analytics. No personal data from the game is sent. Switch it off and nothing more is sent. See [Privacy](#privacy) for what is collected, including what Google adds on its own.
 
 ## Content
 
@@ -254,12 +254,18 @@ Its journey checks:
 
 `unit_store.mjs` also covers journeys: XP on the first completion only, replays and first-try tracking, hint counts, persistence across reloads, migration of saves from before journeys, coercion of corrupt journey data, and export/import/reset.
 
-Its analytics checks: every request is recorded and Google's analytics hosts are blocked at the network layer, and the run fails if the game tries to reach them even once. The Settings switch must default on, save off and save on again. The game is also served once over `http://` from a throwaway local server that forces the id empty (whatever `js/analytics-config.js` holds): `ONA.analytics.status()` must be `no-id`, with no `dataLayer` and no Google script.
+Its analytics checks:
+- every request is classified by its parsed hostname against a broad list of Google domains, subdomains included (`tests/google_hosts.mjs`: google.com and country domains, googletagmanager, google-analytics, doubleclick, googleadservices, googlesyndication, gstatic, googleapis, ...). The same hosts are blocked at the network layer, and the run fails on even one request. `GA_ENDPOINT=<url prefix>` adds an extra endpoint to watch.
+- the Settings switch must default on, save off and save on again
+- the game is also served once over `http://` from a throwaway local server that forces the id empty (whatever `js/analytics-config.js` holds). `ONA.analytics.status()` must be `no-id`, with no `dataLayer` and no Google script.
+- with a spy on `track()`, one full mission plus one journey must give exactly one `game_start`, `world_start`, `world_complete` and `journey_open`, one `journey_complete`, and one `question_answered` per question. None fire twice.
 
 `unit_analytics.mjs` runs `js/analytics.js` in a sandbox and checks that:
 - the config file holds one `GA_MEASUREMENT_ID` assignment (empty or a `G-` id), and an empty or malformed id is a complete no-op
 - `file://`, Global Privacy Control and Do Not Track each turn analytics off
 - with an id over http(s) there is exactly one async gtag script, the ad consent types are denied before `config`, and `page_location` has no query string or hash
+- the automatic page view is off (`send_page_view: false`). Exactly one explicit `page_view` goes out, with a clean location, the fixed title and an empty referrer, and the real referrer and title appear nowhere. There is no page view at all when analytics is off for any reason.
+- the Google host classifier catches unlisted subdomains (e.g. `region1.google-analytics.com`, `www.google.com/g/collect`) and doesn't flag look-alikes (`notgoogle.com`, `google.com.evil.example`)
 - switching it off pushes `analytics_storage: denied` and stops every event; a save with it off never loads gtag
 - a blocked script or a broken `dataLayer` never throws
 - only listed params survive: small ints, booleans and identifier tokens, with free text dropped
@@ -289,8 +295,8 @@ js/art.js             hand-drawn SVG planets, ship, commander portraits, icons
 js/diagram.js charts.js  network diagrams; radar/line/bar charts
 js/game.js main.js    game controller and boot
 js/analytics-config.js  GA_MEASUREMENT_ID: the one place to paste the GA4 Measurement ID (empty = analytics off)
-js/analytics.js       anonymous GA4 usage events: track(name, params), privacy checks, Consent Mode
-tests/                validator + headless smoke test + figures.html (concept figure gallery)
+js/analytics.js       GA4 usage events (no personal data): track(name, params), privacy checks, Consent Mode, one clean page_view
+tests/                validator, unit tests, headless smoke test (+ google_hosts.mjs request classifier), figures.html (concept figure gallery)
 source/networking_facts.md  the docs-checked facts behind the question bank
 screenshots/          README images (the smoke test writes all its shots here; extras are gitignored); mobile/ = phone set
 MOBILE_AUDIT.md       phone audit: what was wrong before the mobile pass and what changed
@@ -298,14 +304,14 @@ MOBILE_AUDIT.md       phone audit: what was wrong before the mobile pass and wha
 
 ## Privacy
 
-The published game can collect **anonymous** usage stats with Google Analytics 4, to see which worlds, topics and journeys people play and where they get stuck. Nothing is collected unless all of these are true:
+The published game can collect usage stats with Google Analytics 4 (GA4), to see which worlds, topics and journeys people play and where they get stuck. No personal data from the game is sent. Nothing is collected unless all of these are true:
 
 - a Measurement ID is set in `js/analytics-config.js`. The repo ships with it empty, which turns analytics off completely: no Google script, no requests.
 - the page is served over http(s). Opening `index.html` from disk (`file://`) never sends anything.
 - your browser sends neither [Global Privacy Control](https://globalprivacycontrol.org/) nor Do Not Track
 - *Settings → Share anonymous usage stats* is on. It's on by default and saved with your progress. Switching it off stops all further events and sets Google's consent for analytics storage to denied. If it's off when the game loads, the Google script isn't loaded at all.
 
-**What is sent:** the standard page view, plus these events. Each has only the params listed, and they are numbers, true/false or short internal ids:
+**What the game sends:** one `page_view` per visit, plus these events. Each has only the params listed, and they are numbers, true/false or short internal ids. The `page_view` carries the page address without its query string or hash, the fixed title "Brickonaut Networking Academy", and an empty referrer, so the site you came from isn't passed on.
 
 | Event | Params |
 |---|---|
@@ -319,16 +325,23 @@ The published game can collect **anonymous** usage stats with Google Analytics 4
 | `ship_disabled` | `world_id` |
 | `settings_change` | `setting` (which switch changed, e.g. `music`; not its value) |
 
-**What is never sent:** names, emails or any other personal data, question text, the answers you type or pick, free text of any kind, or your saved progress. `js/analytics.js` drops any param that isn't on the list or isn't a number, a boolean or a short id token. The page URL is sent without its query string or hash. Google Consent Mode keeps `ad_storage`, `ad_user_data` and `ad_personalization` denied at all times, and Google signals and ad personalization are switched off. GA4 doesn't log or store IP addresses. If an ad blocker or a network failure stops the Google script, the game carries on, works offline and stops queueing events.
+**What the game never sends:** names, emails or other personal data, question text, the answers you type or pick, free text of any kind, or your saved progress. `js/analytics.js` drops any param that isn't on the list or isn't a number, a boolean or a short id token.
+
+**What Google adds on its own:** like any GA4 site, Google's script adds standard metadata to each hit: browser and device type, operating system, screen size, language, and an approximate location (city or region). Google works out the location from your IP address. It receives the IP with each request, but [GA4 says it doesn't log or store IP addresses](https://support.google.com/analytics/answer/2763052). While analytics is allowed, GA also sets first-party cookies on this site (`_ga` and `_ga_<id>`) to tell repeat visits apart. They hold random ids, not personal data. Consent Mode keeps `ad_storage`, `ad_user_data` and `ad_personalization` denied at all times, and Google signals and ad personalization are switched off.
+
+If an ad blocker or a network failure stops the Google script, the game carries on, works offline and stops queueing events.
+
+**EU/UK note:** Consent Mode only tells Google what's allowed. It doesn't collect anyone's consent. The usage-stats switch is on by default, and in some places (for example under EU/UK cookie rules) analytics cookies need consent *before* they're set. If that applies to you as the site owner, add a consent prompt or default the switch to off.
 
 ### Turning analytics on (site owner)
 
 1. In [Google Analytics](https://analytics.google.com/), create a GA4 property under *Admin → Create → Property*, then add a **Web** data stream for `https://kritisen.github.io/brickonaut-networking-academy/`.
-2. Copy the stream's **Measurement ID** (`G-XXXXXXXXXX`) and paste it into `js/analytics-config.js`:
+2. On the stream, switch **Enhanced measurement** off (the master toggle). Otherwise GA adds events the game doesn't list: scrolls, outbound clicks, site search, video engagement, file downloads, form interactions, and its own page views on history changes. If you'd rather keep the master toggle on, open its settings and turn off every item in it.
+3. Copy the stream's **Measurement ID** (`G-XXXXXXXXXX`) and paste it into `js/analytics-config.js`:
    ```js
    var GA_MEASUREMENT_ID = 'G-XXXXXXXXXX';
    ```
-3. Commit and push to `main`. GitHub Pages republishes, and events show up under *Reports → Realtime* within a minute or so. Custom params such as `world_id` and `topic` appear in standard reports once you register them under *Admin → Custom definitions*.
+4. Commit and push to `main`. GitHub Pages republishes, and events show up under *Reports → Realtime* within a minute or so. Custom params such as `world_id` and `topic` appear in standard reports once you register them under *Admin → Custom definitions*.
 
 Malformed ids (anything that isn't `G-` plus uppercase letters and digits) are ignored. The tests never use your id: the unit tests set their own, and the headless test opens the game over `file://` (analytics off) and serves an empty config for its `http://` pass, with Google hosts blocked throughout.
 

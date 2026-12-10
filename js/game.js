@@ -1394,7 +1394,7 @@
   var SETTING_IDS = { 'set-free': 'freeRoam', 'set-sound': 'muted', 'set-music': 'music', 'set-sfx': 'sfx', 'set-music-vol': 'musicVol', 'set-sfx-vol': 'sfxVol', 'set-analytics': 'analytics' };
   function analyticsNote() {
     var st = ONA.analytics ? ONA.analytics.status() : 'no-id';
-    return 'Anonymous gameplay events (worlds, stars, question topics) help improve the game. No personal data, no answers you type.' +
+    return 'Gameplay events (worlds, stars, question topics) sent to Google Analytics help improve the game. No personal data from the game and none of your answers are sent.' +
       (st === 'gpc' || st === 'dnt' ? ' Your browser asks sites not to track, so nothing is sent.' : '');
   }
   function audioRow(key, label, desc) {

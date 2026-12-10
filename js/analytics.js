@@ -1,4 +1,4 @@
-/* Anonymous usage analytics (Google Analytics 4), optional and fail-safe.
+/* Usage analytics (Google Analytics 4), optional and fail-safe. No personal data from the game is sent.
  *
  *   ONA.analytics.track(name, params)   send one allowlisted event (no-op unless analytics is active)
  *   ONA.analytics.sync()                re-read the id, the privacy signals and the Settings switch
@@ -11,8 +11,10 @@
  *
  * Privacy: only the events in EVENTS are sent, each with only its listed params. Values must be small integers,
  * booleans or short identifier tokens (e.g. a topic tag like 'dbx-pl-aws'); anything else (free text, question
- * text, typed answers) is dropped. Consent Mode: ad_storage / ad_user_data / ad_personalization are always
- * denied; analytics_storage is granted only while the Settings switch is on.
+ * text, typed answers) is dropped. The one page_view is sent explicitly (send_page_view: false) with a clean
+ * page_location, a fixed page_title and an empty page_referrer. Turn GA4 Enhanced Measurement OFF on the web
+ * stream, or GA adds events of its own (scrolls, outbound clicks, site search, ...). Consent Mode: ad_storage /
+ * ad_user_data / ad_personalization are always denied; analytics_storage is granted only while the switch is on.
  */
 (function (root) {
   'use strict';
@@ -33,6 +35,9 @@
   var ID_TOKEN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/;
   var MEASUREMENT_ID = /^G-[A-Z0-9]{4,20}$/;
   var GTAG_URL = 'https://www.googletagmanager.com/gtag/js?id=';
+  var PAGE_TITLE = 'Brickonaut Networking Academy';
+
+  function pageLocation() { var l = root.location; return l.protocol + '//' + l.host + l.pathname; }
 
   var loaded = false, granted = false, failed = false, gtag = null;
 
@@ -84,13 +89,19 @@
     gtag('consent', 'default', { analytics_storage: 'granted', ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied' });
     gtag('set', 'ads_data_redaction', true);
     gtag('js', new Date());
-    // page_view is sent by config. Query string and hash are left out of page_location.
-    var loc = root.location;
+    // The automatic page view is off (it would carry document.referrer and document.title). One explicit page_view
+    // goes out instead, and every event inherits the same fixed page fields: origin + path only (no query string or
+    // hash), a fixed title, and an empty referrer.
+    var page = { page_location: pageLocation(), page_title: PAGE_TITLE, page_referrer: '' };
     gtag('config', id, {
-      page_location: loc.protocol + '//' + loc.host + loc.pathname,
+      send_page_view: false,
+      page_location: page.page_location,
+      page_title: page.page_title,
+      page_referrer: page.page_referrer,
       allow_google_signals: false,
       allow_ad_personalization_signals: false
     });
+    gtag('event', 'page_view', page);
     var s = doc.createElement('script');
     s.async = true;
     s.src = GTAG_URL + encodeURIComponent(id);

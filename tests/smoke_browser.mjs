@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname, normalize, extname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { mobilePass, mobileAudioPass } from './mobile_checks.mjs';
+import { isGoogleUrl, GOOGLE_BLOCK_PATTERNS } from './google_hosts.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -40,9 +41,11 @@ const chrome = spawn(CHROME, [
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const problems = [];
 // Analytics must never reach Google in tests: the id stays empty, Google hosts are blocked at the network layer
-// as a backstop, and every attempted request to them is recorded (the run fails if there is even one).
-const GOOGLE = /googletagmanager\.com|google-analytics\.com|analytics\.google\.com/;
-const GOOGLE_BLOCK = ['*googletagmanager.com*', '*google-analytics.com*', '*analytics.google.com*'];
+// as a backstop, and every attempted request to them is recorded (the run fails if there is even one). Requests
+// are classified by parsed hostname, subdomains included (tests/google_hosts.mjs). GA_ENDPOINT=<url prefix> adds
+// one more endpoint to treat as Google (e.g. a server-side tagging host, if one is ever configured).
+const GA_ENDPOINT = process.env.GA_ENDPOINT || '';
+const isGoogle = (url) => isGoogleUrl(url) || (!!GA_ENDPOINT && url.startsWith(GA_ENDPOINT));
 const googleRequests = [];
 let ws, msgId = 0;
 const pending = new Map();
@@ -61,7 +64,7 @@ async function connect() {
           else if (m.method === 'Runtime.consoleAPICalled' && (m.params.type === 'error' || m.params.type === 'assert')) problems.push('console.' + m.params.type + ': ' + m.params.args.map((a) => a.value ?? a.description).join(' '));
           else if (m.method === 'Runtime.exceptionThrown') problems.push('exception: ' + (m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text));
           else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') problems.push('log: ' + m.params.entry.text + ' ' + (m.params.entry.url || ''));
-          else if (m.method === 'Network.requestWillBeSent' && GOOGLE.test(m.params.request.url)) googleRequests.push(m.params.request.url);
+          else if (m.method === 'Network.requestWillBeSent' && isGoogle(m.params.request.url)) googleRequests.push(m.params.request.url);
         };
         return;
       }
@@ -312,22 +315,41 @@ async function analyticsHttpPass() {
     await viewport(1440, 900);
     await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
     await waitFor(`!!(window.ONA && ONA.game && ONA.game.screen === 'title')`); await sleep(600);
+    // spy on the call sites: record every track() call (analytics itself stays a no-op without an id)
+    await evaluate(`(() => { const t = ONA.analytics.track; window.__ev = []; ONA.analytics.track = (n, p) => { window.__ev.push([n, p || {}]); return t(n, p); }; return true; })()`);
     await key('Enter'); await waitFor(`ONA.game.screen === 'map'`);
+    // one full mission, every answer right: one world_start, one question_answered per question, one world_complete
     await evaluate(`ONA.game.startRun(ONA.util.level(1), 'mission'); true`);
-    await clearDialogs(); await waitFor(`!!document.querySelector('#q-body')`); await sleep(400);
-    await answer(true); await sleep(80); await key('Enter'); await sleep(300);   // lock in + continue (question_answered fires)
+    const nq = await evaluate(`ONA.game.run.queue.length`);
+    await playRun({ accuracy: 1 }); await waitFor(`ONA.game.screen === 'debrief'`);
+    // one journey from the library, check answered right: one journey_open, one journey_complete
+    await evaluate(`ONA.game.show('journeys'); true`); await sleep(600);
+    await evaluate(`document.querySelector('#screen-journeys [data-journey-open="tcp"]').click(); true`); await sleep(200);
+    const tcpN = await evaluate(`ONA.journeys.get('tcp').steps.length`);
+    for (let s = 0; s < tcpN; s++) { await key('ArrowRight'); await sleep(40); }
+    await key(String(await evaluate(`ONA.journeys.get('tcp').check.answer + 1`))); await sleep(200);
+    await key('Escape'); await sleep(300);
+    const ev = await evaluate(`window.__ev`);
+    const count = (n) => ev.filter((e) => e[0] === n).length;
+    const wc = ev.find((e) => e[0] === 'world_complete'), jc = ev.find((e) => e[0] === 'journey_complete');
+    const got = { game_start: count('game_start'), world_start: count('world_start'), question_answered: count('question_answered'), questions: nq,
+      world_complete: count('world_complete'), stars: wc && wc[1].stars, journey_open: count('journey_open'), journey_complete: count('journey_complete'),
+      first_try: jc && jc[1].first_try, ship_disabled: count('ship_disabled'), repair_run_start: count('repair_run_start') };
+    if (got.game_start !== 1 || got.world_start !== 1 || got.question_answered !== nq || got.world_complete !== 1 || got.stars !== 3 ||
+      got.journey_open !== 1 || got.journey_complete !== 1 || got.first_try !== true || got.ship_disabled || got.repair_run_start)
+      problems.push('analytics call sites fired the wrong number of events (want exactly one per action): ' + JSON.stringify(got));
     const st = await evaluate(`({ protocol: location.protocol, status: ONA.analytics.status(), id: GA_MEASUREMENT_ID, dataLayer: typeof window.dataLayer,
       scripts: [...document.scripts].filter((s) => /google/.test(s.src)).length, sent: ONA.analytics.track('game_start') })`);
     if (st.protocol !== 'http:' || st.status !== 'no-id' || st.id !== '' || st.dataLayer !== 'undefined' || st.scripts || st.sent) problems.push('analytics over http with an empty id must be a no-op: ' + JSON.stringify(st));
     if (googleRequests.length !== before) problems.push('analytics over http made Google requests: ' + googleRequests.slice(before).join(', '));
-    console.log('Analytics over http:', JSON.stringify(st));
+    console.log('Analytics over http:', JSON.stringify(st), 'events per action:', JSON.stringify(got));
   } finally { server.close(); }
 }
 
 try {
   await connect();
   await send('Runtime.enable'); await send('Log.enable'); await send('Page.enable');
-  await send('Network.enable'); await send('Network.setBlockedURLs', { urls: GOOGLE_BLOCK });
+  await send('Network.enable'); await send('Network.setBlockedURLs', { urls: GOOGLE_BLOCK_PATTERNS });
   // Keep the headless page focused + visible: a CDP-dispatched Escape can otherwise flip document.hidden,
   // which (correctly) suspends audio and throttles timers, and would make focus/timing checks flaky.
   await send('Emulation.setFocusEmulationEnabled', { enabled: true });
