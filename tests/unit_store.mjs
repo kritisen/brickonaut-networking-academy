@@ -161,7 +161,7 @@ const plain = (o) => JSON.parse(JSON.stringify(o));   // copy out of the vm real
 
 test('settings migration: old save with muted:true keeps mute-all, turns music + SFX on at default volume', () => {
   const { store } = boot(OLD_SETTINGS_SAVE({ freeRoam: true, muted: true, motion: 'reduce' }));
-  assert.deepEqual(plain(store.state.settings), { freeRoam: true, freeRoamSet: false, muted: true, music: true, sfx: true, musicVol: 0.5, sfxVol: 0.8, motion: 'reduce', journeySpeed: 1 });
+  assert.deepEqual(plain(store.state.settings), { freeRoam: true, freeRoamSet: false, muted: true, music: true, sfx: true, musicVol: 0.5, sfxVol: 0.8, motion: 'reduce', journeySpeed: 1, analytics: true });
 });
 
 test('settings migration: old save with muted:false plays music and SFX', () => {
@@ -174,7 +174,7 @@ test('settings migration: old save with muted:false plays music and SFX', () => 
 
 test('settings migration: corrupt or missing values are coerced, unknown keys dropped', () => {
   const { store } = boot(OLD_SETTINGS_SAVE({ muted: 'yes', music: 1, sfx: false, musicVol: 'loud', sfxVol: 7, motion: 'warp', evil: '<script>' }));
-  assert.deepEqual(plain(store.state.settings), { freeRoam: true, freeRoamSet: false, muted: false, music: true, sfx: false, musicVol: 0.5, sfxVol: 1, motion: 'auto', journeySpeed: 1 });
+  assert.deepEqual(plain(store.state.settings), { freeRoam: true, freeRoamSet: false, muted: false, music: true, sfx: false, musicVol: 0.5, sfxVol: 1, motion: 'auto', journeySpeed: 1, analytics: true });
   const { store: s2 } = boot(OLD_SETTINGS_SAVE(null));
   assert.deepEqual(plain(s2.state.settings), plain(s2.DEFAULT_SETTINGS));
   const { store: s3 } = boot(OLD_SETTINGS_SAVE([1, 2]));

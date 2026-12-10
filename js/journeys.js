@@ -229,6 +229,7 @@
   }
 
   function sfx(name) { try { if (ONA.sfx && ONA.sfx[name]) ONA.sfx[name](); } catch (e) { /* audio optional */ } }
+  function track(name, params) { if (ONA.analytics) ONA.analytics.track(name, params); }   // anonymous, see js/analytics.js
 
   function open(id, o) {
     var j = get(id); if (!j || typeof document === 'undefined') return false;
@@ -248,6 +249,7 @@
     el.classList.toggle('figure-mode', false);
     frame(function () { if (!el.hidden) el.classList.add('open'); });
     if (S.src === 'hint' && ONA.store && ONA.store.journeyHint) ONA.store.journeyHint(id);
+    track('journey_open', { journey_id: id, source: S.src });
     sfx('click');
     renderDots(); syncSpeed(); go(0);
     if (autoplayDefault()) startAuto();
@@ -392,6 +394,7 @@
     else {
       S.check.solved = true; sfx('correct');
       S.check.reward = ONA.store && ONA.store.completeJourney ? ONA.store.completeJourney(j.id, S.check.wrong === 0) : { first: false, xp: 0 };
+      track('journey_complete', { journey_id: j.id, first_try: S.check.wrong === 0 });
       var xpEl = document.getElementById('tb-xp'); if (xpEl && ONA.store) xpEl.textContent = ONA.store.state.xp.toLocaleString() + ' XP';
       $('jr-stage').innerHTML = badgeArt(j, true);
     }

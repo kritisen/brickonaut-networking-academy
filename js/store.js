@@ -11,7 +11,8 @@
   // Audio: `muted` is the master mute-all (M key, mute button). `music` / `sfx` toggle each layer (N key toggles music).
   // Free roam is on by default. `freeRoamSet` records that the player chose a value in Settings (see migrateSettings).
   // `journeySpeed` multiplies the holo-sim journey autoplay pace (1 = the default pace).
-  var DEFAULT_SETTINGS = { freeRoam: true, freeRoamSet: false, muted: false, music: true, sfx: true, musicVol: 0.5, sfxVol: 0.8, motion: 'auto', journeySpeed: 1 };
+  // `analytics` = Settings → Share anonymous usage stats (see js/analytics.js). Saves from before it get the default (on).
+  var DEFAULT_SETTINGS = { freeRoam: true, freeRoamSet: false, muted: false, music: true, sfx: true, musicVol: 0.5, sfxVol: 0.8, motion: 'auto', journeySpeed: 1, analytics: true };
   var MOTIONS = ['auto', 'reduce', 'full'];
   var JOURNEY_SPEEDS = [1, 1.5, 2];
 
@@ -32,7 +33,8 @@
       muted: bool('muted'), music: bool('music'), sfx: bool('sfx'),
       musicVol: vol('musicVol'), sfxVol: vol('sfxVol'),
       motion: MOTIONS.indexOf(st.motion) >= 0 ? st.motion : DEFAULT_SETTINGS.motion,
-      journeySpeed: JOURNEY_SPEEDS.indexOf(st.journeySpeed) >= 0 ? st.journeySpeed : DEFAULT_SETTINGS.journeySpeed
+      journeySpeed: JOURNEY_SPEEDS.indexOf(st.journeySpeed) >= 0 ? st.journeySpeed : DEFAULT_SETTINGS.journeySpeed,
+      analytics: bool('analytics')
     };
   }
 

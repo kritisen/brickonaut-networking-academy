@@ -5,9 +5,10 @@
 // Opens index.html over file://, plays real missions through the keyboard, fails on any console error
 // or uncaught exception, and saves screenshots to screenshots/.
 import { spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { join, dirname, normalize, extname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { mobilePass, mobileAudioPass } from './mobile_checks.mjs';
 
@@ -38,6 +39,11 @@ const chrome = spawn(CHROME, [
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const problems = [];
+// Analytics must never reach Google in tests: the id stays empty, Google hosts are blocked at the network layer
+// as a backstop, and every attempted request to them is recorded (the run fails if there is even one).
+const GOOGLE = /googletagmanager\.com|google-analytics\.com|analytics\.google\.com/;
+const GOOGLE_BLOCK = ['*googletagmanager.com*', '*google-analytics.com*', '*analytics.google.com*'];
+const googleRequests = [];
 let ws, msgId = 0;
 const pending = new Map();
 
@@ -55,6 +61,7 @@ async function connect() {
           else if (m.method === 'Runtime.consoleAPICalled' && (m.params.type === 'error' || m.params.type === 'assert')) problems.push('console.' + m.params.type + ': ' + m.params.args.map((a) => a.value ?? a.description).join(' '));
           else if (m.method === 'Runtime.exceptionThrown') problems.push('exception: ' + (m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text));
           else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') problems.push('log: ' + m.params.entry.text + ' ' + (m.params.entry.url || ''));
+          else if (m.method === 'Network.requestWillBeSent' && GOOGLE.test(m.params.request.url)) googleRequests.push(m.params.request.url);
         };
         return;
       }
@@ -287,9 +294,40 @@ const shipProblems = (tag, st) => {
   if (!st.liveOutsideApp) problems.push(tag + ': #ship-live must sit outside #app (inert under dialogs)');
 };
 
+// Analytics over http (the protocol GitHub Pages uses): serve the repo from a throwaway local server with the
+// Measurement ID forced empty (whatever js/analytics-config.js holds), play a little, and require a complete no-op
+// with zero Google requests.
+async function analyticsHttpPass() {
+  const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg' };
+  const server = createServer((req, res) => {
+    const p = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname)).replace(/^(\.\.[/\\])+/, '');
+    if (p === '/js/analytics-config.js') { res.writeHead(200, { 'Content-Type': 'text/javascript' }); res.end("var GA_MEASUREMENT_ID = '';\n"); return; }
+    const f = join(root, p.endsWith('/') ? p + 'index.html' : p);
+    if (!f.startsWith(root) || !existsSync(f)) { res.writeHead(404); res.end(); return; }
+    res.writeHead(200, { 'Content-Type': types[extname(f)] || 'application/octet-stream' }); res.end(readFileSync(f));
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const before = googleRequests.length;
+    await viewport(1440, 900);
+    await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
+    await waitFor(`!!(window.ONA && ONA.game && ONA.game.screen === 'title')`); await sleep(600);
+    await key('Enter'); await waitFor(`ONA.game.screen === 'map'`);
+    await evaluate(`ONA.game.startRun(ONA.util.level(1), 'mission'); true`);
+    await clearDialogs(); await waitFor(`!!document.querySelector('#q-body')`); await sleep(400);
+    await answer(true); await sleep(80); await key('Enter'); await sleep(300);   // lock in + continue (question_answered fires)
+    const st = await evaluate(`({ protocol: location.protocol, status: ONA.analytics.status(), id: GA_MEASUREMENT_ID, dataLayer: typeof window.dataLayer,
+      scripts: [...document.scripts].filter((s) => /google/.test(s.src)).length, sent: ONA.analytics.track('game_start') })`);
+    if (st.protocol !== 'http:' || st.status !== 'no-id' || st.id !== '' || st.dataLayer !== 'undefined' || st.scripts || st.sent) problems.push('analytics over http with an empty id must be a no-op: ' + JSON.stringify(st));
+    if (googleRequests.length !== before) problems.push('analytics over http made Google requests: ' + googleRequests.slice(before).join(', '));
+    console.log('Analytics over http:', JSON.stringify(st));
+  } finally { server.close(); }
+}
+
 try {
   await connect();
   await send('Runtime.enable'); await send('Log.enable'); await send('Page.enable');
+  await send('Network.enable'); await send('Network.setBlockedURLs', { urls: GOOGLE_BLOCK });
   // Keep the headless page focused + visible: a CDP-dispatched Escape can otherwise flip document.hidden,
   // which (correctly) suspends audio and throttles timers, and would make focus/timing checks flaky.
   await send('Emulation.setFocusEmulationEnabled', { enabled: true });
@@ -789,6 +827,15 @@ try {
   if (vol.setting !== 0.2 || vol.label !== '20%' || Math.abs(vol.gain - vol.expect) > 0.01 || vol.saved !== 0.2 || !vol.sfxSwitch) problems.push('music volume slider wrong: ' + JSON.stringify(vol));
   await evaluate(`const r = document.getElementById('set-music-vol'); r.value = 50; r.dispatchEvent(new Event('input', { bubbles: true })); r.dispatchEvent(new Event('change', { bubbles: true })); true`);
   await shot('21-settings-audio');
+  // Settings: "Share anonymous usage stats" defaults on, persists off, and back on (no Google request either way)
+  const ga = await evaluate(`(() => {
+    const sw = document.getElementById('set-analytics'), saved = () => JSON.parse(localStorage.getItem('ona.progress.v1')).settings.analytics;
+    const out = { exists: !!sw, label: sw && sw.closest('label') ? sw.closest('label').textContent.slice(0, 27) : '', initial: sw && sw.checked, status: ONA.analytics.status() };
+    sw.click(); out.off = [ONA.store.state.settings.analytics, saved()];
+    sw.click(); out.on = [ONA.store.state.settings.analytics, saved()];
+    return out; })()`);
+  if (!ga.exists || ga.label !== 'Share anonymous usage stats' || ga.initial !== true || !['no-id', 'file'].includes(ga.status) || ga.off.join() !== 'false,false' || ga.on.join() !== 'true,true')
+    problems.push('analytics Settings switch wrong: ' + JSON.stringify(ga));
   const a11y = await evaluate(`(() => ({
     labelled: !!document.getElementById(document.getElementById('modal').getAttribute('aria-labelledby')),
     appInert: document.getElementById('app').hasAttribute('inert') && document.getElementById('topbar').hasAttribute('inert'),
@@ -965,6 +1012,7 @@ try {
   console.log('Mobile pass:', Object.keys(mob).length, 'screen checks');
   console.log('Mobile audio (taps, plus labelled keyboard-N checks):', JSON.stringify(await mobileAudioPass(H)));
   }
+  await analyticsHttpPass();
 } catch (e) {
   problems.push('driver: ' + e.message);
 } finally {
@@ -974,6 +1022,8 @@ try {
   try { rmSync(profile, { recursive: true, force: true }); } catch { /* best effort */ }
 }
 
+if (googleRequests.length) problems.push('requests to Google analytics hosts (must be zero): ' + googleRequests.join(', '));
+console.log('Google analytics requests:', googleRequests.length);
 if (problems.length) {
   console.error('\nFAIL — ' + problems.length + ' problem(s):');
   problems.forEach((p) => console.error('  ' + p));
