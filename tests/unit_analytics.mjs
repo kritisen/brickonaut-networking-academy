@@ -54,6 +54,20 @@ test('the config file is one GA_MEASUREMENT_ID assignment: empty or a G- id', ()
   assert.match(lines[0], /^var GA_MEASUREMENT_ID = '(G-[A-Z0-9]{4,20})?';$/);
 });
 
+test('the shipped id (if set) is accepted over https and stays off over file://', () => {
+  const shipped = readFileSync(join(root, 'js/analytics-config.js'), 'utf8').match(/^var GA_MEASUREMENT_ID = '([^']*)';$/m)[1];
+  if (!shipped) return;                          // a fork that blanked it: covered by the empty-id tests
+  const on = boot({ id: shipped });
+  assert.equal(on.A.status(), 'on');
+  assert.equal(on.scripts.length, 1);
+  assert.equal(on.scripts[0].src, 'https://www.googletagmanager.com/gtag/js?id=' + shipped);
+  assert.equal(on.pageViews().length, 1);
+  const file = boot({ id: shipped, protocol: 'file:' });
+  assert.equal(file.A.status(), 'file');
+  assert.equal(file.scripts.length, 0);
+  assert.equal(file.sandbox.dataLayer, undefined);
+});
+
 test('empty id: complete no-op (no script, no dataLayer, track returns false)', () => {
   const t = boot();
   assert.equal(t.A.status(), 'no-id');

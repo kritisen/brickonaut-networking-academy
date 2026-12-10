@@ -40,13 +40,22 @@ const chrome = spawn(CHROME, [
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const problems = [];
-// Analytics must never reach Google in tests: the id stays empty, Google hosts are blocked at the network layer
-// as a backstop, and every attempted request to them is recorded (the run fails if there is even one). Requests
-// are classified by parsed hostname, subdomains included (tests/google_hosts.mjs). GA_ENDPOINT=<url prefix> adds
-// one more endpoint to treat as Google (e.g. a server-side tagging host, if one is ever configured).
+// Analytics must never reach Google in tests. The game runs over file:// (analytics off, whatever id is shipped) and
+// its http:// pass forces the id empty; Google hosts are blocked at the network layer, and every attempted request
+// to them is recorded: the run fails if there is even one. The only exception is the real-id probe
+// (analyticsRealIdProbe), whose requests are collected separately and must each be blocked before leaving the
+// browser. Requests are classified by parsed hostname, subdomains included (tests/google_hosts.mjs).
+// GA_ENDPOINT=<url prefix> adds one more endpoint to treat as Google (e.g. a server-side tagging host).
 const GA_ENDPOINT = process.env.GA_ENDPOINT || '';
 const isGoogle = (url) => isGoogleUrl(url) || (!!GA_ENDPOINT && url.startsWith(GA_ENDPOINT));
-const googleRequests = [];
+const googleRequests = [];          // unexpected attempts: must stay empty
+let googleProbe = null;             // during the real-id probe: Map requestId → { url, blocked, reached }
+const googleIds = new Map();        // every Google requestId seen → its record (to match loadingFailed / responses)
+function onGoogleRequest(p) {
+  const rec = { url: p.request.url, blocked: null, reached: false };
+  googleIds.set(p.requestId, rec);
+  if (googleProbe) googleProbe.set(p.requestId, rec); else googleRequests.push(rec.url);
+}
 let ws, msgId = 0;
 const pending = new Map();
 
@@ -64,7 +73,9 @@ async function connect() {
           else if (m.method === 'Runtime.consoleAPICalled' && (m.params.type === 'error' || m.params.type === 'assert')) problems.push('console.' + m.params.type + ': ' + m.params.args.map((a) => a.value ?? a.description).join(' '));
           else if (m.method === 'Runtime.exceptionThrown') problems.push('exception: ' + (m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text));
           else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') problems.push('log: ' + m.params.entry.text + ' ' + (m.params.entry.url || ''));
-          else if (m.method === 'Network.requestWillBeSent' && isGoogle(m.params.request.url)) googleRequests.push(m.params.request.url);
+          else if (m.method === 'Network.requestWillBeSent' && isGoogle(m.params.request.url)) onGoogleRequest(m.params);
+          else if (m.method === 'Network.loadingFailed' && googleIds.has(m.params.requestId)) googleIds.get(m.params.requestId).blocked = m.params.blockedReason || m.params.errorText || 'failed';
+          else if (m.method === 'Network.responseReceived' && googleIds.has(m.params.requestId)) googleIds.get(m.params.requestId).reached = true;
         };
         return;
       }
@@ -300,16 +311,24 @@ const shipProblems = (tag, st) => {
 // Analytics over http (the protocol GitHub Pages uses): serve the repo from a throwaway local server with the
 // Measurement ID forced empty (whatever js/analytics-config.js holds), play a little, and require a complete no-op
 // with zero Google requests.
-async function analyticsHttpPass() {
+// Throwaway static server for the repo. `id` (if a string) replaces js/analytics-config.js with that Measurement ID.
+async function startServer(id) {
   const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg' };
   const server = createServer((req, res) => {
     const p = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname)).replace(/^(\.\.[/\\])+/, '');
-    if (p === '/js/analytics-config.js') { res.writeHead(200, { 'Content-Type': 'text/javascript' }); res.end("var GA_MEASUREMENT_ID = '';\n"); return; }
+    if (typeof id === 'string' && p === '/js/analytics-config.js') { res.writeHead(200, { 'Content-Type': 'text/javascript' }); res.end(`var GA_MEASUREMENT_ID = '${id}';\n`); return; }
     const f = join(root, p.endsWith('/') ? p + 'index.html' : p);
     if (!f.startsWith(root) || !existsSync(f)) { res.writeHead(404); res.end(); return; }
     res.writeHead(200, { 'Content-Type': types[extname(f)] || 'application/octet-stream' }); res.end(readFileSync(f));
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return server;
+}
+// The id committed in js/analytics-config.js ('' in a fork that blanked it).
+const SHIPPED_ID = (readFileSync(join(root, 'js/analytics-config.js'), 'utf8').match(/^var GA_MEASUREMENT_ID = '([^']*)';$/m) || [])[1] || '';
+
+async function analyticsHttpPass() {
+  const server = await startServer('');
   try {
     const before = googleRequests.length;
     await viewport(1440, 900);
@@ -344,6 +363,46 @@ async function analyticsHttpPass() {
     if (googleRequests.length !== before) problems.push('analytics over http made Google requests: ' + googleRequests.slice(before).join(', '));
     console.log('Analytics over http:', JSON.stringify(st), 'events per action:', JSON.stringify(got));
   } finally { server.close(); }
+}
+
+// The real id, without sending anything: over file:// nothing happens at all; over http the shipped config (real
+// id; a fixed test id if a fork blanked it) must try to load gtag exactly once (blocked in the browser by
+// Network.setBlockedURLs, never answered) and queue exactly one clean page_view. The game must keep working.
+async function analyticsRealIdProbe() {
+  const id = SHIPPED_ID || 'G-TEST12345';
+  const DL = `(() => { const dl = window.dataLayer ? [...window.dataLayer].map((a) => [...a]) : null;
+    return { status: ONA.analytics.status(), id: GA_MEASUREMENT_ID, dataLayer: !!dl,
+      scripts: [...document.scripts].filter((s) => /googletagmanager/.test(s.src)).map((s) => s.src),
+      config: dl && (dl.find((a) => a[0] === 'config') || [])[2] || null,
+      pageViews: dl ? dl.filter((a) => a[0] === 'event' && a[1] === 'page_view').map((a) => a[2]) : [],
+      events: dl ? dl.filter((a) => a[0] === 'event' && a[1] !== 'page_view').length : 0 }; })()`;
+  // file:// with the shipped config: analytics off, nothing loaded or queued
+  const beforeFile = googleRequests.length;
+  await send('Page.navigate', { url: pathToFileURL(join(root, 'index.html')).href });
+  await waitFor(`!!(window.ONA && ONA.game && ONA.game.screen === 'title')`); await sleep(600);
+  await key('Enter'); await waitFor(`ONA.game.screen === 'map'`); await sleep(300);
+  const f = await evaluate(DL);
+  if (f.status !== (SHIPPED_ID ? 'file' : 'no-id') || f.dataLayer || f.scripts.length || googleRequests.length !== beforeFile)
+    problems.push('file:// with the shipped id must do nothing: ' + JSON.stringify(f));
+  // http with the real id: one blocked gtag attempt, one page_view queued
+  const server = await startServer(SHIPPED_ID ? undefined : id);
+  googleProbe = new Map();
+  try {
+    await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
+    await waitFor(`!!(window.ONA && ONA.game && ONA.game.screen === 'title')`);
+    await waitFor(`ONA.analytics.status() === 'failed'`); await sleep(300);   // the blocked script fired onerror
+    await key('Enter'); await waitFor(`ONA.game.screen === 'map'`); await sleep(300);   // game still works
+    const h = await evaluate(DL);
+    const reqs = [...googleProbe.values()];
+    const want = 'https://www.googletagmanager.com/gtag/js?id=' + id;
+    const pv = h.pageViews[0] || {};
+    const ok = h.id === id && h.status === 'failed' && h.scripts.length === 1 && h.scripts[0] === want &&
+      reqs.length === 1 && reqs[0].url === want && reqs.every((r) => r.blocked && !r.reached) &&
+      h.config && h.config.send_page_view === false && h.pageViews.length === 1 &&
+      pv.page_referrer === '' && pv.page_title === 'Brickonaut Networking Academy' && /^http:\/\/127\.0\.0\.1:\d+\/$/.test(pv.page_location) && h.events === 0;
+    if (!ok) problems.push('real-id probe over http wrong: ' + JSON.stringify({ h, reqs }));
+    console.log('Analytics real-id probe:', JSON.stringify({ file: f.status, http: h.status, gtagAttempts: reqs.map((r) => ({ url: r.url, blocked: r.blocked, reached: r.reached })), pageViews: h.pageViews.length, otherEvents: h.events }));
+  } finally { googleProbe = null; server.close(); }
 }
 
 try {
@@ -1035,6 +1094,7 @@ try {
   console.log('Mobile audio (taps, plus labelled keyboard-N checks):', JSON.stringify(await mobileAudioPass(H)));
   }
   await analyticsHttpPass();
+  await analyticsRealIdProbe();
 } catch (e) {
   problems.push('driver: ' + e.message);
 } finally {
