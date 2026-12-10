@@ -11,6 +11,8 @@
   var G = (ONA.game = { screen: null, run: null, selected: 1, dialogOpen: false, modalOpen: false });
 
   // ------------------------------------------------------------------ helpers
+  // anonymous usage event (js/analytics.js loads after this file; a no-op unless analytics is configured and allowed)
+  function track(name, params) { if (ONA.analytics) ONA.analytics.track(name, params); }
   function fmt(s) {
     // light inline formatting: `code`
     return esc(s).replace(/`([^`]+)`/g, '<code>$1</code>');
@@ -605,6 +607,8 @@
     };
     var run = G.run;
     run.timeLeft = run.timeLimit;
+    if (mode === 'mission') track('world_start', { world_id: level.id });
+    else if (mode === 'repair') track('repair_run_start');
     show('mission');
     syncMood();      // show() is a no-op when already on the mission screen (back-to-back runs)
     var mp = $('#mission-planet');
@@ -1059,6 +1063,7 @@
     var wasBox = (store.state.questions[q.id] || {}).box || 0;
     var rec = store.recordAnswer(q, score, run.qMs);
     store.save();
+    track('question_answered', { world_id: q.level, question_type: q.type, topic: q.topic, correct: score >= 1 });
     if (run.mode === 'repair' && shipCtl && wasBox > 0) {           // show the bay change on the ship
       var mod = shipModOf(q), bayNow = ONA.ship.baySeverity(store);
       run.shipDmg = bayNow; shipCtl.setDamage(bayNow);
@@ -1106,7 +1111,9 @@
       if (outcome === 'complete' && acc > rec.bestAccuracy) rec.bestAccuracy = acc;
       if (run.xp > rec.bestScore) { rec.bestScore = run.xp; info.newBest = true; }
       if (nl && !wasUnlocked && store.unlocked(nl)) info.unlocked = nl;
+      if (outcome === 'complete') track('world_complete', { world_id: run.level.id, stars: stars, accuracy_pct: Math.round(acc * 100) });
     }
+    if (outcome === 'destroyed') track('ship_disabled', { world_id: run.level ? run.level.id : undefined });
     store.state.xp += run.xp;
     store.state.bestStreak = Math.max(store.state.bestStreak, run.bestStreak);
     info.upgrade = store.claimShipUpgrade();       // stars earned a new cosmetic tier?
@@ -1357,6 +1364,7 @@
       audioRow('sfx', 'Sound effects', 'Answer, warp and UI sounds.') +
       '<div class="set-row"><div><b>Motion</b><span>Auto follows your OS "reduce motion" setting.</span></div><div class="seg" role="radiogroup" aria-label="Motion">' +
       ['auto', 'reduce', 'full'].map(function (m) { return '<button role="radio" aria-checked="' + (s.motion === m) + '" data-motion="' + m + '" class="' + (s.motion === m ? 'on' : '') + '">' + { auto: 'Auto', reduce: 'Reduced', full: 'Full' }[m] + '</button>'; }).join('') + '</div></div>' +
+      toggleRow('set-analytics', 'Share anonymous usage stats', analyticsNote(), s.analytics) +
       '<h3 class="modal-sub kbd-only">Keyboard</h3><ul class="keys kbd-only"><li><kbd>1</kbd>–<kbd>9</kbd> pick an answer or diagram node</li><li><kbd>Enter</kbd> lock in / continue / launch</li><li><kbd>↑</kbd><kbd>↓</kbd> move the picked step in sequence questions</li><li><kbd>←</kbd><kbd>→</kbd> cycle worlds on the galaxy map</li><li><kbd>M</kbd> mute all · <kbd>N</kbd> music on/off · <kbd>Esc</kbd> pause / close</li></ul>' +
       '<div class="modal-actions"><button class="btn primary" data-close data-autofocus>Done</button></div>');
     var b = $('#modal-body');
@@ -1371,13 +1379,23 @@
       range.addEventListener('change', function () { store.setting(k + 'Vol', range.value / 100); if (k === 'sfx') sfx.select(); });
     });
     syncAudioControls();
+    // off: no further events and GA consent denied (applySettings → analytics.sync); on: allowed again
+    $('#set-analytics').addEventListener('change', function (e) { store.setting('analytics', e.target.checked); applySettings(); });
+    // one anonymous settings_change per switch / slider release (bubbles after each control's own handler)
+    b.addEventListener('change', function (e) { var k = SETTING_IDS[e.target.id]; if (k) track('settings_change', { setting: k }); });
     $$('[data-motion]', b).forEach(function (btn) {
       btn.addEventListener('click', function () {
-        store.setting('motion', btn.dataset.motion);
+        store.setting('motion', btn.dataset.motion); track('settings_change', { setting: 'motion' });
         $$('[data-motion]', b).forEach(function (x) { x.classList.toggle('on', x === btn); x.setAttribute('aria-checked', x === btn); });
         applySettings();
       });
     });
+  }
+  var SETTING_IDS = { 'set-free': 'freeRoam', 'set-sound': 'muted', 'set-music': 'music', 'set-sfx': 'sfx', 'set-music-vol': 'musicVol', 'set-sfx-vol': 'sfxVol', 'set-analytics': 'analytics' };
+  function analyticsNote() {
+    var st = ONA.analytics ? ONA.analytics.status() : 'no-id';
+    return 'Gameplay events (worlds, stars, question topics) sent to Google Analytics help improve the game. No personal data from the game and none of your answers are sent.' +
+      (st === 'gpc' || st === 'dnt' ? ' Your browser asks sites not to track, so nothing is sent.' : '');
   }
   function audioRow(key, label, desc) {
     var s = store.state.settings, vol = Math.round(s[key + 'Vol'] * 100);
@@ -1407,6 +1425,7 @@
     document.documentElement.classList.toggle('motion-full', store.state.settings.motion === 'full');
     ONA.starfield.motion();
     applyAudio();
+    if (ONA.analytics) ONA.analytics.sync();      // boot, imports and the Settings switch
   }
 
   // Esc in a mission and the on-screen Map button do the same thing: open the pause menu, whose "Abort to map"
@@ -1518,6 +1537,7 @@
 
   function begin() {
     startAudio(); sfx.click();
+    track('game_start');
     ONA.starfield.warp(700);
     show('map');
   }
