@@ -45,6 +45,7 @@
     if (name === 'bay') renderBay();
     if (name === 'log') renderLog();
     renderTopbar();
+    syncConsent();
     var focusable = $('#screen-' + name + ' [data-autofocus]');
     if (focusable) setTimeout(function () { focusable.focus({ preventScroll: true }); }, 60);
   }
@@ -54,7 +55,7 @@
   function syncMood() { ONA.music.setMood(ONA.music.moodFor(G.screen, G.run, G.journeyOpen)); }
   // Holo-sim journey opened/closed (js/journeys.js): calm bed, music lowered under the narration, restored after.
   // The run itself is untouched: the clock is frozen by journeyOpen and journeys never call the answer/damage path.
-  G.onJourney = function () { syncMood(); ONA.audio.apply(); };
+  G.onJourney = function () { syncMood(); ONA.audio.apply(); syncConsent(); };
 
   // First user gesture (Enter / click / any key): create the AudioContext and start music.
   // The "Music on" toast shows once per visit, the first time music actually starts. The flag is set only then,
@@ -259,6 +260,35 @@
       else if (isLayer && !open) { n.setAttribute('inert', ''); n.setAttribute('aria-hidden', 'true'); }
       else { n.removeAttribute('inert'); n.setAttribute('aria-hidden', 'false'); }
     });
+    syncConsent();
+  }
+
+  // ------------------------------------------------------------------ usage-stats prompt (EU/EEA/UK/CH)
+  // js/analytics.js says 'ask' when the time zone is in the consent region and the player hasn't answered. The card
+  // is non-modal (no focus trap, never autofocused) and shows only on the title and, on wide screens, the galaxy
+  // map, with no dialog, modal or journey open: never during a mission, and on phones never over the map's card.
+  // Until it's answered nothing is loaded or sent. Yes / No are saved like the Settings switch.
+  var COMPACT = '(max-width: 900px), (max-height: 500px)';
+  function syncConsent() {
+    var c = document.getElementById('consent'); if (!c) return;
+    var ask = !!(ONA.analytics && ONA.analytics.status() === 'ask');
+    var where = G.screen === 'title' || (G.screen === 'map' && !(window.matchMedia && matchMedia(COMPACT).matches));
+    var on = ask && where && !G.layers.length && !G.journeyOpen;
+    if (c.hidden === !on) return;
+    if (!on && c.contains(document.activeElement)) {
+      var f = G.screen && $('#screen-' + G.screen + ' [data-autofocus]');
+      if (f && f.offsetParent !== null) f.focus({ preventScroll: true }); else document.activeElement.blur();
+    }
+    c.hidden = !on;
+    document.body.classList.toggle('consent-on', on);
+    if (on) document.documentElement.style.setProperty('--consent-h', c.offsetHeight + 'px');
+  }
+  G.syncConsent = syncConsent;
+  function answerConsent(yes) {
+    sfx.click();
+    store.setting('analyticsConsent', yes ? 'granted' : 'denied');
+    applySettings();                               // yes: analytics.sync loads gtag and sends the one page_view
+    toast(yes ? 'Usage stats on · thanks! Change it any time in Settings' : 'Usage stats off · change it any time in Settings');
   }
   function openLayer(el) {
     G.layers.push({ el: el, prev: document.activeElement });
@@ -1364,7 +1394,7 @@
       audioRow('sfx', 'Sound effects', 'Answer, warp and UI sounds.') +
       '<div class="set-row"><div><b>Motion</b><span>Auto follows your OS "reduce motion" setting.</span></div><div class="seg" role="radiogroup" aria-label="Motion">' +
       ['auto', 'reduce', 'full'].map(function (m) { return '<button role="radio" aria-checked="' + (s.motion === m) + '" data-motion="' + m + '" class="' + (s.motion === m ? 'on' : '') + '">' + { auto: 'Auto', reduce: 'Reduced', full: 'Full' }[m] + '</button>'; }).join('') + '</div></div>' +
-      toggleRow('set-analytics', 'Share anonymous usage stats', analyticsNote(), s.analytics) +
+      toggleRow('set-analytics', 'Share anonymous usage stats', analyticsNote(), ONA.analytics ? ONA.analytics.wanted() : s.analytics) +
       '<h3 class="modal-sub kbd-only">Keyboard</h3><ul class="keys kbd-only"><li><kbd>1</kbd>–<kbd>9</kbd> pick an answer or diagram node</li><li><kbd>Enter</kbd> lock in / continue / launch</li><li><kbd>↑</kbd><kbd>↓</kbd> move the picked step in sequence questions</li><li><kbd>←</kbd><kbd>→</kbd> cycle worlds on the galaxy map</li><li><kbd>M</kbd> mute all · <kbd>N</kbd> music on/off · <kbd>Esc</kbd> pause / close</li></ul>' +
       '<div class="modal-actions"><button class="btn primary" data-close data-autofocus>Done</button></div>');
     var b = $('#modal-body');
@@ -1395,7 +1425,8 @@
   function analyticsNote() {
     var st = ONA.analytics ? ONA.analytics.status() : 'no-id';
     return 'Gameplay events (worlds, stars, question topics) sent to Google Analytics help improve the game. No personal data from the game and none of your answers are sent.' +
-      (st === 'gpc' || st === 'dnt' ? ' Your browser asks sites not to track, so nothing is sent.' : '');
+      (st === 'gpc' || st === 'dnt' ? ' Your browser asks sites not to track, so nothing is sent.' : '') +
+      (st === 'ask' ? ' Nothing is sent until you switch this on.' : '');
   }
   function audioRow(key, label, desc) {
     var s = store.state.settings, vol = Math.round(s[key + 'Vol'] * 100);
@@ -1425,7 +1456,8 @@
     document.documentElement.classList.toggle('motion-full', store.state.settings.motion === 'full');
     ONA.starfield.motion();
     applyAudio();
-    if (ONA.analytics) ONA.analytics.sync();      // boot, imports and the Settings switch
+    if (ONA.analytics) ONA.analytics.sync();      // boot, imports, the Settings switch and the consent prompt
+    syncConsent();
   }
 
   // Esc in a mission and the on-screen Map button do the same thing: open the pause menu, whose "Abort to map"
@@ -1472,6 +1504,8 @@
       return;
     }
     if (G.modalOpen) { if (k === 'Escape') closeModal(); return; }
+    // the consent card's own buttons / link: Enter and Space press them (they must not also start the game)
+    if (e.target.closest && e.target.closest('#consent') && (k === 'Enter' || k === ' ')) return;
     if (G.screen === 'title') { if (k === 'Enter' || k === ' ') { e.preventDefault(); begin(); } return; }
     if (G.screen === 'map') {
       var lv = ONA.LEVELS.slice().sort(function (a, b) { return a.id - b.id; }), idx = lv.findIndex(function (l) { return l.id === G.selected; });
@@ -1553,6 +1587,9 @@
     });
     $$('.settings-btn').forEach(function (b) { b.addEventListener('click', function () { sfx.click(); openSettings(); }); });
     $$('.mute-btn').forEach(function (b) { b.addEventListener('click', toggleMute); });
+    $('#consent-yes').addEventListener('click', function () { answerConsent(true); });
+    $('#consent-no').addEventListener('click', function () { answerConsent(false); });
+    if (window.matchMedia) { var mq = matchMedia(COMPACT); if (mq.addEventListener) mq.addEventListener('change', syncConsent); }
     $('#hud-pause').addEventListener('click', pauseMenu);
     $('#hud-map').addEventListener('click', function () { sfx.click(); missionEscape(); });
     $('#modal').addEventListener('click', function (e) { if (e.target.id === 'modal' || e.target.closest('[data-close]')) closeModal(); });

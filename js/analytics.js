@@ -2,19 +2,29 @@
  *
  *   ONA.analytics.track(name, params)   send one allowlisted event (no-op unless analytics is active)
  *   ONA.analytics.sync()                re-read the id, the privacy signals and the Settings switch
- *   ONA.analytics.status()              'on' | 'no-id' | 'file' | 'gpc' | 'dnt' | 'off' | 'failed'
+ *   ONA.analytics.status()              'on' | 'no-id' | 'file' | 'gpc' | 'dnt' | 'ask' | 'off' | 'failed'
+ *   ONA.analytics.wanted()              the player's choice as the Settings switch shows it (true = share)
+ *   ONA.analytics.consentRegion()       true if the browser's time zone is in the EU/EEA, UK or Switzerland
  *
  * Runs only when all of these hold: js/analytics-config.js sets GA_MEASUREMENT_ID, the page is served over
- * http(s), the browser sends neither Global Privacy Control nor Do Not Track, and Settings → Share anonymous
- * usage stats is on. Otherwise nothing is loaded and nothing is sent. gtag.js loads async, after boot; if it is
- * blocked or fails, the game carries on. Every call is wrapped so analytics can never throw into the game.
+ * http(s), the browser sends neither Global Privacy Control nor Do Not Track, and the player allows it.
+ * Otherwise nothing is loaded and nothing is sent. gtag.js loads async, after boot; if it is blocked or fails,
+ * the game carries on. Every call is wrapped so analytics can never throw into the game.
+ *
+ * Who decides: outside the consent region, Settings → Share anonymous usage stats (on by default). Inside it
+ * (decided from the time zone, see consentRegion: no network lookup), the player is asked first; status() is 'ask'
+ * until they answer (js/game.js shows the prompt), and nothing at all is loaded or sent until they say yes. The
+ * answer is saved as settings.analyticsConsent ('granted' | 'denied' | null = not asked yet), which the Settings
+ * switch also writes. GA's own region-specific consent default (CONSENT_REGIONS, by Google's IP lookup) applies
+ * on top: it denies analytics storage there unless the player said yes in the game.
  *
  * Privacy: only the events in EVENTS are sent, each with only its listed params. Values must be small integers,
  * booleans or short identifier tokens (e.g. a topic tag like 'dbx-pl-aws'); anything else (free text, question
  * text, typed answers) is dropped. The one page_view is sent explicitly (send_page_view: false) with a clean
  * page_location, a fixed page_title and an empty page_referrer. Turn GA4 Enhanced Measurement OFF on the web
  * stream, or GA adds events of its own (scrolls, outbound clicks, site search, ...). Consent Mode: ad_storage /
- * ad_user_data / ad_personalization are always denied; analytics_storage is granted only while the switch is on.
+ * ad_user_data / ad_personalization are always denied; analytics_storage is granted only while the player allows
+ * it (and, by GA's region default, denied for EU/EEA/UK/CH IP addresses unless they said yes in the game).
  */
 (function (root) {
   'use strict';
@@ -37,6 +47,33 @@
   var GTAG_URL = 'https://www.googletagmanager.com/gtag/js?id=';
   var PAGE_TITLE = 'Brickonaut Networking Academy';
 
+  // GA Consent Mode region default (ISO 3166-1 codes, matched by Google against the visitor's IP): EU member states,
+  // the EU's outermost regions that have their own codes, the rest of the EEA (IS, LI, NO), the UK and Switzerland.
+  var CONSENT_REGIONS = ['AT', 'BE', 'BG', 'HR', 'CY', 'CZ', 'DK', 'EE', 'FI', 'FR', 'DE', 'GR', 'HU', 'IE', 'IT', 'LV', 'LT',
+    'LU', 'MT', 'NL', 'PL', 'PT', 'RO', 'SK', 'SI', 'ES', 'SE', 'GF', 'GP', 'MQ', 'RE', 'YT', 'MF', 'IS', 'LI', 'NO', 'GB', 'CH'];
+
+  // The in-game prompt is decided from the browser's IANA time zone alone (no network geolocation): every Europe/*
+  // zone, except those that are only used by countries clearly outside the EU/EEA/UK/CH (Russia, Belarus, Turkey,
+  // Ukraine, Moldova), plus EU/EEA zones outside Europe/* (Atlantic islands, Svalbard, Cyprus, the outermost regions)
+  // and old aliases browsers may still report. Balkan zones stay in (Europe/Belgrade, ...): some EU zones are aliases
+  // of them, so they err on the side of asking. A heuristic: a VPN or a travelling laptop can be wrong either way;
+  // GA's IP-based region default (CONSENT_REGIONS) is the second layer.
+  var NON_EU_EUROPE = /^Europe\/(Moscow|Kaliningrad|Samara|Volgograd|Saratov|Ulyanovsk|Astrakhan|Kirov|Minsk|Istanbul|Kiev|Kyiv|Simferopol|Uzhgorod|Zaporozhye|Chisinau|Tiraspol)$/;
+  var EU_ZONES_OUTSIDE_EUROPE = ['Atlantic/Reykjavik', 'Atlantic/Canary', 'Atlantic/Madeira', 'Atlantic/Azores', 'Atlantic/Faroe',
+    'Atlantic/Faeroe', 'Atlantic/Jan_Mayen', 'Arctic/Longyearbyen', 'Asia/Nicosia', 'Asia/Famagusta', 'Indian/Reunion', 'Indian/Mayotte',
+    'America/Guadeloupe', 'America/Martinique', 'America/Cayenne', 'America/Marigot',
+    'GB', 'GB-Eire', 'Eire', 'Iceland', 'Portugal', 'Poland'];
+  function inConsentZone(tz) {
+    if (typeof tz !== 'string' || !tz) return false;
+    if (/^Europe\/[A-Za-z_]+(\/[A-Za-z_]+)?$/.test(tz)) return !NON_EU_EUROPE.test(tz);
+    return EU_ZONES_OUTSIDE_EUROPE.indexOf(tz) >= 0;
+  }
+  function timeZone() {
+    try { return root.Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { return ''; }
+  }
+  var regionCache = null;
+  function consentRegion() { if (regionCache === null) regionCache = inConsentZone(timeZone()); return regionCache; }
+
   function pageLocation() { var l = root.location; return l.protocol + '//' + l.host + l.pathname; }
 
   var loaded = false, granted = false, failed = false, gtag = null;
@@ -54,16 +91,17 @@
     var n = root.navigator || {}, v = n.doNotTrack || root.doNotTrack || n.msDoNotTrack;
     return v === '1' || v === 'yes';
   }
-  function settingOn() {
-    var s = ONA.store && ONA.store.state && ONA.store.state.settings;
-    return !s || s.analytics !== false;
-  }
+  function settings() { return (ONA.store && ONA.store.state && ONA.store.state.settings) || {}; }
+  function answer() { var c = settings().analyticsConsent; return c === 'granted' || c === 'denied' ? c : null; }
+  // The player's choice. Consent region: only an explicit yes. Elsewhere: the switch (on unless turned off).
+  function wanted() { return consentRegion() ? answer() === 'granted' : settings().analytics !== false; }
   function status() {
     if (!measurementId()) return 'no-id';
     if (!served()) return 'file';
     if (gpc()) return 'gpc';
     if (dnt()) return 'dnt';
-    if (!settingOn()) return 'off';
+    if (consentRegion() && answer() === null) return 'ask';
+    if (!wanted()) return 'off';
     if (failed) return 'failed';
     return 'on';
   }
@@ -86,7 +124,12 @@
     if (!doc || !doc.createElement) return false;
     var dl = (root.dataLayer = root.dataLayer || []);
     gtag = function () { dl.push(arguments); };
+    // Region-specific default first (GA applies it to EU/EEA/UK/CH IP addresses), then the global default.
+    gtag('consent', 'default', { analytics_storage: 'denied', ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied',
+      region: CONSENT_REGIONS.slice(), wait_for_update: 500 });
     gtag('consent', 'default', { analytics_storage: 'granted', ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied' });
+    // In the consent region this only runs after the player said yes: record that, so it overrides the region default.
+    if (consentRegion()) gtag('consent', 'update', { analytics_storage: 'granted' });
     gtag('set', 'ads_data_redaction', true);
     gtag('js', new Date());
     // The automatic page view is off (it would carry document.referrer and document.title). One explicit page_view
@@ -130,5 +173,6 @@
     } catch (e) { return false; }
   }
 
-  ONA.analytics = { track: track, sync: sync, status: status, EVENTS: EVENTS, _clean: clean };
+  ONA.analytics = { track: track, sync: sync, status: status, wanted: wanted, consentRegion: consentRegion, EVENTS: EVENTS,
+    CONSENT_REGIONS: CONSENT_REGIONS, _clean: clean, _inConsentZone: inConsentZone };
 })(typeof window !== 'undefined' ? window : this);

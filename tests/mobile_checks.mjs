@@ -23,7 +23,7 @@ const MEASURE = (keys) => `(() => {
   const vw = innerWidth, vh = innerHeight, out = { vw, vh };
   const XOK = '#map-stage, .diagram-wrap, .fc-fig, .navcomp';   // designed sideways-scroll frames
   out.docW = document.documentElement.scrollWidth; out.bodyW = document.body.scrollWidth;
-  const layers = ['#topbar', '.screen.active', '#dialog.open', '#modal.open', '#journey.open'];
+  const layers = ['#topbar', '.screen.active', '#dialog.open', '#modal.open', '#journey.open', '#consent:not([hidden])'];
   const roots = layers.map((s) => document.querySelector(s)).filter((n) => n && !n.classList.contains('hidden'));
   const visible = (n) => { const st = getComputedStyle(n); return st.visibility !== 'hidden' && st.display !== 'none' && +st.opacity !== 0; };
   const shown = (n) => { for (let p = n; p && p !== document.body; p = p.parentElement) { if (!visible(p)) return false; } return true; };
@@ -87,6 +87,75 @@ const MEASURE = (keys) => `(() => {
   return out;
 })()`;
 
+// Turn one MEASURE result into problems.
+function judge(m, where, problems) {
+  if (m.docW > m.vw || m.bodyW > m.vw) problems.push(`${where} horizontal page overflow (doc ${m.docW}px > ${m.vw}px)`);
+  if (m.overflow.length) problems.push(`${where} content past the viewport edge: ` + m.overflow.join(', '));
+  if (m.xscroll.length) problems.push(`${where} unexpected sideways scrolling: ` + m.xscroll.join(', '));
+  m.keys.forEach((k) => {
+    if (k.missing) problems.push(`${where} key control missing: ${k.sel}`);
+    else if (k.w < 44 || k.h < 44 || !k.inX || !k.inY) problems.push(`${where} key control ${k.sel} ${k.w}x${k.h} ${k.inX && k.inY ? '' : 'off-screen'}(needs >=44x44, on screen)`);
+  });
+  if (m.shipOverlap) problems.push(`${where} ship panel covers the ${m.shipOverlap}`);
+  if (m.small.length) problems.push(`${where} tap targets under 44x44: ` + m.small.join(', '));
+  if (m.clipped.length) problems.push(`${where} content clipped at the viewport edge: ` + m.clipped.join(', '));
+}
+
+// Which of the given controls the EU/UK usage-stats card (#consent) sits on top of, at the current scroll position.
+export const CONSENT_COVERS = (sels) => `(() => {
+  const c = document.getElementById('consent'); if (!c || c.hidden) return [];
+  const r = c.getBoundingClientRect();
+  return ${JSON.stringify(sels)}.filter((sel) => [...document.querySelectorAll(sel)].some((n) => {
+    if (!n.getClientRects().length || n.closest('[hidden]')) return false;
+    const b = n.getBoundingClientRect();
+    return Math.min(r.right, b.right) - Math.max(r.left, b.left) > 1 && Math.min(r.bottom, b.bottom) - Math.max(r.top, b.top) > 1;
+  }));
+})()`;
+
+// The usage-stats prompt on phones. Needs a page served over http with a Measurement ID, a consent-region time zone
+// and no answer saved yet (smoke_browser.mjs consentPass sets that up). On every phone size: the card shows on the
+// title, fits the screen with 44 px targets and never covers Begin training (at the first scroll position); it
+// stays hidden on the map (the mission card owns the bottom there), in a mission and under the briefing dialog.
+export async function consentMobilePass(h) {
+  const { send, evaluate, sleep, shot, waitFor, clearDialogs, problems } = h;
+  const report = {};
+  const shown = `(() => { const c = document.getElementById('consent'); return !c.hidden && c.getClientRects().length > 0; })()`;
+  for (const ph of PHONES) {
+    await send('Emulation.setDeviceMetricsOverride', { width: ph.w, height: ph.h, deviceScaleFactor: 2, mobile: true, screenOrientation: ph.w > ph.h ? { type: 'landscapePrimary', angle: 90 } : { type: 'portraitPrimary', angle: 0 } });
+    await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+    await sleep(400);
+    const where = (tag) => `mobile consent ${ph.label} ${ph.w}x${ph.h} / ${tag}:`;
+    await evaluate(`ONA.game.run = null; ONA.game.closeModal(); ONA.game.show('title'); document.getElementById('screen-title').scrollTop = 0; true`); await sleep(700);
+    if (!(await evaluate(shown))) problems.push(where('title') + ' usage-stats card not shown');
+    const covers = await evaluate(CONSENT_COVERS(['#btn-begin', '.title-sub', '.logo']));
+    if (covers.length) problems.push(where('title') + ' usage-stats card covers ' + covers.join(', '));
+    const m = await evaluate(MEASURE(['#btn-begin', '#consent-yes', '#consent-no', '#consent .consent-more']));
+    report[ph.id + '-consent-title'] = m;
+    judge(m, where('title'), problems);
+    if (ph.id === 'i15') await shot('mobile/11-consent-prompt');
+    await shot('mobile-all/' + ph.id + '-consent-title');
+    // galaxy map: hidden on phones, so the mission card and Launch stay clear
+    await evaluate(`ONA.game.show('map'); true`); await sleep(700);
+    const map = await evaluate(MEASURE(['#btn-launch', '#topbar .nav-btn', '#topbar .icon-btn']));
+    report[ph.id + '-consent-map'] = map;
+    judge(map, where('map'), problems);
+    if (await evaluate(shown)) problems.push(where('map') + ' usage-stats card must stay hidden on phones (it would sit on the mission card)');
+    // mission: hidden under the briefing and during the questions (Lock in and Map stay clear)
+    await evaluate(`ONA.game.startRun(ONA.util.level(1), 'mission'); true`); await sleep(1200);
+    if (await evaluate(shown)) problems.push(where('briefing') + ' usage-stats card shown over the briefing dialog');
+    await clearDialogs(); await waitFor(`!!document.querySelector('#q-body')`); await sleep(300);
+    const mis = await evaluate(MEASURE(['#btn-submit', '#hud-pause', '#hud-map']));
+    report[ph.id + '-consent-mission'] = mis;
+    judge(mis, where('mission'), problems);
+    if (await evaluate(shown)) problems.push(where('mission') + ' usage-stats card shown during a mission');
+    await evaluate(`ONA.game.run = null; ONA.game.show('title'); true`); await sleep(500);
+    if (!(await evaluate(shown))) problems.push(where('back to title') + ' usage-stats card did not come back on the title');
+  }
+  await send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  await send('Emulation.clearDeviceMetricsOverride');
+  return report;
+}
+
 export async function mobilePass(h, { audit = false } = {}) {
   const { send, evaluate, sleep, shot, waitFor, clearDialogs, answer, problems, key } = h;
   const report = {};
@@ -102,19 +171,7 @@ export async function mobilePass(h, { audit = false } = {}) {
       await sleep(450);
       const m = await evaluate(MEASURE(keys));
       report[ph.id + '-' + tag] = m;
-      const where = `mobile ${ph.label} ${ph.w}x${ph.h} / ${tag}:`;
-      if (!audit) {
-        if (m.docW > m.vw || m.bodyW > m.vw) problems.push(`${where} horizontal page overflow (doc ${m.docW}px > ${m.vw}px)`);
-        if (m.overflow.length) problems.push(`${where} content past the viewport edge: ` + m.overflow.join(', '));
-        if (m.xscroll.length) problems.push(`${where} unexpected sideways scrolling: ` + m.xscroll.join(', '));
-        m.keys.forEach((k) => {
-          if (k.missing) problems.push(`${where} key control missing: ${k.sel}`);
-          else if (k.w < 44 || k.h < 44 || !k.inX || !k.inY) problems.push(`${where} key control ${k.sel} ${k.w}x${k.h} ${k.inX && k.inY ? '' : 'off-screen'}(needs >=44x44, on screen)`);
-        });
-        if (m.shipOverlap) problems.push(`${where} ship panel covers the ${m.shipOverlap}`);
-        if (m.small.length) problems.push(`${where} tap targets under 44x44: ` + m.small.join(', '));
-        if (m.clipped.length) problems.push(`${where} content clipped at the viewport edge: ` + m.clipped.join(', '));
-      }
+      if (!audit) judge(m, `mobile ${ph.label} ${ph.w}x${ph.h} / ${tag}:`, problems);
       const name = ph.id + '-' + tag;
       if (TRACKED[name]) await shot('mobile/' + TRACKED[name]);
       await shot('mobile-all/' + name);
