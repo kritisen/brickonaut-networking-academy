@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>Privacy · Brickonaut Networking Academy v2</title>
+  <link rel="stylesheet" href="css/style.css">
+  <style>
+    body { overflow: auto; }
+    .privacy { width: min(760px, 100%); margin: 0 auto; padding: 32px 22px 60px; line-height: 1.6; }
+    .privacy h1 { font: 800 34px/1.1 var(--display); text-transform: uppercase; letter-spacing: .05em; margin: 8px 0 18px; }
+    .privacy h2 { font: 800 15px var(--font); letter-spacing: .14em; text-transform: uppercase; color: var(--accent); margin: 28px 0 8px; }
+    .privacy p, .privacy li { color: var(--muted); }
+    .privacy b { color: var(--text); }
+    .privacy a { color: var(--cyan); }
+  </style>
+</head>
+<body>
+  <main class="privacy">
+    <p><a href="./">← Back to the game</a></p>
+    <h1>Privacy</h1>
+    <p>Brickonaut Networking Academy v2 is a free learning game. This note covers what it stores and why. Status: draft, last updated 2026-12-11.</p>
+
+    <h2>Playing as a guest</h2>
+    <p>Everything stays in your browser's storage on this device: progress, settings and your answers' statistics. Nothing about your play is sent to a server.</p>
+
+    <h2>Signing in (optional)</h2>
+    <p>You can sign in with Google or GitHub to keep your progress in the cloud and join the leaderboard. Then the game stores:</p>
+    <ul>
+      <li><b>Your account</b>: an account id and the name and email address your provider shares, kept by Neon Auth to sign you in. The email is never shown in the game or published.</li>
+      <li><b>Your game progress</b>: one copy of your save, so it can be restored on any device. It syncs when you finish a world or a journey, close the page, or reload, never on every answer.</li>
+      <li><b>Your public profile</b>: a generated space pseudonym (re-rollable), whether you appear on the leaderboard, and your provider name only if you choose to show it instead of the pseudonym.</li>
+    </ul>
+    <p>Signing out keeps this device's progress unless you choose "Also clear this device".</p>
+
+    <h2>Leaderboard</h2>
+    <p>Signed-in players are listed under their public name with all-time XP, stars and worlds cleared. This is on by default, under the pseudonym. Switch off "Show me on the leaderboard" in Settings → Pilot account or on the Leaderboard screen at any time; your progress still syncs.</p>
+
+    <h2>Your data</h2>
+    <p>Settings → Pilot account → <b>Download my data</b> gives you everything stored for your account as a JSON file. <b>Delete account</b> removes your account, cloud save, public profile and leaderboard entry. Deleted data can remain in the database provider's point-in-time-restore history for the length of its restore window, then it is gone. Captain's Log → Export JSON exports this device's progress at any time, signed in or not.</p>
+
+    <h2>Who processes it</h2>
+    <ul>
+      <li><b>Neon</b> (Postgres database and Neon Auth) stores accounts, saves and the leaderboard.</li>
+      <li><b>Google</b> or <b>GitHub</b>, only if you sign in with them, to confirm who you are.</li>
+      <li><b>Usage stats</b>: off in v2 (no Google Analytics Measurement ID is configured). If they are ever turned on, they never include your account, name or email, and players in the EU/EEA, UK and Switzerland are asked first.</li>
+    </ul>
+
+    <h2>Contact</h2>
+    <p>Questions or requests about your data: contact the site owner through <a href="https://github.com/kritisen" rel="noopener">github.com/kritisen</a>.</p>
+  </main>
+</body>
+</html>

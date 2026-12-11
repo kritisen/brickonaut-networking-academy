@@ -1,9 +1,14 @@
 /* Progress persistence (localStorage), Leitner repair bay, session log, derived stats. */
 (function (ONA) {
   'use strict';
-  // The 'ona' prefix (and the ONA namespace) date from the game's original name. Keep this key as is: renaming it
-  // would orphan every player's saved progress. Imported save files are matched on `version`, not on the game name.
-  var KEY = 'ona.progress.v1';
+  // v2 of the game is served from the same origin as v1 (kritisen.github.io), so both share one localStorage.
+  // v2 keeps its own keys (prefix 'bna.v2.'), and the first time it starts without a save of its own it copies the
+  // v1 save ('ona.progress.v1', from the game's original name) once, read-only: v1's keys are never written or
+  // deleted, so v1 keeps working side by side. The save format itself is unchanged (`version` 1), so exported files
+  // move freely between v1 and v2. Imported save files are matched on `version`, not on the game name.
+  var KEY = 'bna.v2.progress';
+  var V1_KEY = 'ona.progress.v1';
+  var IMPORT_MARK = 'bna.v2.importedV1';          // set once the v1 save has been copied (or found unreadable)
   var VERSION = 1;
   // Leitner box review intervals (hours). Box 1 = due immediately. Correct in box 5 = repaired (box 0).
   var BOX_HOURS = [0, 0, 4, 24, 72, 168];
@@ -80,12 +85,123 @@
   function load() {
     try {
       var raw = localStorage.getItem(KEY);
-      if (!raw) return fresh();
+      if (!raw) return importV1() || fresh();
       return normalize(JSON.parse(raw));
     } catch (e) {
       console.warn('ONA: progress unreadable, starting fresh', e);
       return fresh();
     }
+  }
+
+  // One-time, read-only copy of the v1 save into v2's own key. Runs only while v2 has no save AND the import mark
+  // is missing, so clearing v2's progress later never brings the v1 copy back. v1's key is only ever read.
+  function importV1() {
+    store.importedV1 = false;
+    if (localStorage.getItem(IMPORT_MARK)) return null;
+    var raw = localStorage.getItem(V1_KEY);
+    if (!raw) return null;
+    var s = null;
+    try { s = normalize(JSON.parse(raw)); } catch (e) { console.warn('ONA: v1 save unreadable, not imported', e); }
+    try {
+      if (s) localStorage.setItem(KEY, JSON.stringify(s));
+      localStorage.setItem(IMPORT_MARK, JSON.stringify({ ts: Date.now(), ok: !!s }));
+    } catch (e) { /* storage full or blocked: play on from memory */ }
+    store.importedV1 = !!s;
+    return s;
+  }
+
+  // ------------------------------------------------ merge (cloud save, two devices)
+  // Deterministic per-entity merge of two saves (see README → Accounts → Cloud save). Pure: neither input changes.
+  // The progress data is (almost) monotone, so the merge keeps the best of both and never lowers a counter:
+  //   questions   counters = max of each (no double counting); box / due / last from the newer attempt
+  //   levels      max of every field          journeys  done/lastTs/hints max, firstTs min (non-zero), firstTry OR
+  //   xp, bestStreak, shipAt, ship.*  max     sessions  union by (id, ts), oldest dropped past MAX_SESSIONS
+  //   created     min                         settings  the LOCAL copy (`a`): volume, motion, ... stay per device
+  // merge(a, a) equals a, and merge(a, b) equals merge(b, a) apart from `settings`.
+  function clone(x) { return JSON.parse(JSON.stringify(x)); }
+  function num(v) { return typeof v === 'number' && isFinite(v) ? v : 0; }
+  function maxOf(x, y, k) { return Math.max(num(x && x[k]), num(y && y[k])); }
+  function merge(local, remote) {
+    var a = normalize(clone(local)), b = normalize(clone(remote));
+    var out = {};
+    // unknown top-level keys (a newer client's additions) survive: remote first, local wins
+    Object.keys(b).concat(Object.keys(a)).forEach(function (k) { out[k] = (k in a ? a : b)[k]; });
+    out.version = VERSION;
+    out.created = Math.min(a.created > 0 ? a.created : Infinity, b.created > 0 ? b.created : Infinity);
+    if (!isFinite(out.created)) out.created = Date.now();
+    out.settings = a.settings;
+    out.xp = maxOf(a, b, 'xp'); out.bestStreak = maxOf(a, b, 'bestStreak'); out.shipAt = Math.max(1, maxOf(a, b, 'shipAt'));
+    out.levels = {};
+    keysOf(a.levels, b.levels).forEach(function (id) {
+      var x = a.levels[id], y = b.levels[id];
+      out.levels[id] = { bestStars: maxOf(x, y, 'bestStars'), bestScore: maxOf(x, y, 'bestScore'), bestAccuracy: maxOf(x, y, 'bestAccuracy'), plays: maxOf(x, y, 'plays') };
+    });
+    out.questions = {};
+    keysOf(a.questions, b.questions).forEach(function (id) {
+      var x = a.questions[id], y = b.questions[id];
+      if (!x || !y) { out.questions[id] = clone(x || y); return; }
+      // the newer attempt owns the Leitner position; a tie picks the higher box (then the later due) on both sides
+      var newer = x.last !== y.last ? (x.last > y.last ? x : y) : (x.box !== y.box ? (x.box > y.box ? x : y) : (x.due >= y.due ? x : y));
+      var r = {};
+      ['seen', 'correct', 'wrong', 'earned', 'possible', 'totalMs', 'last'].forEach(function (k) { r[k] = maxOf(x, y, k); });
+      r.box = newer.box; r.due = newer.due;
+      out.questions[id] = r;
+    });
+    out.journeys = {};
+    keysOf(a.journeys, b.journeys).forEach(function (id) {
+      var x = a.journeys[id] || {}, y = b.journeys[id] || {};
+      var firsts = [x.firstTs, y.firstTs].filter(function (t) { return t > 0; });
+      out.journeys[id] = { done: maxOf(x, y, 'done'), firstTs: firsts.length ? Math.min.apply(null, firsts) : 0, lastTs: maxOf(x, y, 'lastTs'),
+        firstTry: x.firstTry === true || y.firstTry === true, hints: maxOf(x, y, 'hints') };
+    });
+    // the same (id, ts) on both sides is one session; if the copies differ, the larger one (by stable JSON) is kept
+    // on both sides, so the result doesn't depend on which device merges
+    var seen = {}, sessions = [];
+    a.sessions.concat(b.sessions).forEach(function (s) {
+      if (!s || typeof s !== 'object') return;
+      var k = String(s.id) + '|' + String(s.ts);
+      if (!seen[k]) { seen[k] = { s: s, j: stable(s) }; sessions.push(k); return; }
+      var j = stable(s); if (j > seen[k].j) seen[k] = { s: s, j: j };
+    });
+    sessions = sessions.map(function (k) { return clone(seen[k].s); });
+    sessions.sort(function (p, q) { return num(p.ts) - num(q.ts) || (String(p.id) < String(q.id) ? -1 : String(p.id) > String(q.id) ? 1 : 0); });
+    out.sessions = sessions.slice(-MAX_SESSIONS);
+    out.ship = { tier: maxOf(a.ship, b.ship, 'tier'), repairs: maxOf(a.ship, b.ship, 'repairs') };
+    return out;
+  }
+  function keysOf(x, y) {
+    var k = Object.keys(x || {}); Object.keys(y || {}).forEach(function (i) { if (k.indexOf(i) < 0) k.push(i); });
+    return k.sort();
+  }
+  // Stable JSON (sorted keys) for "did anything change?" checks.
+  function stable(x) {
+    if (Array.isArray(x)) return '[' + x.map(stable).join(',') + ']';
+    if (x && typeof x === 'object') return '{' + Object.keys(x).sort().map(function (k) { return JSON.stringify(k) + ':' + stable(x[k]); }).join(',') + '}';
+    return JSON.stringify(x === undefined ? null : x);
+  }
+  // Same progress, ignoring per-device settings?
+  function sameProgress(a, b) {
+    var x = clone(a), y = clone(b); delete x.settings; delete y.settings;
+    return stable(x) === stable(y);
+  }
+  // Anything worth keeping (answers, stars, journeys, XP)?
+  function hasProgress(s) {
+    return !!s && (num(s.xp) > 0 || (s.sessions || []).length > 0 || Object.keys(s.questions || {}).length > 0 ||
+      Object.keys(s.journeys || {}).some(function (id) { return s.journeys[id] && s.journeys[id].done > 0; }));
+  }
+  // The public leaderboard numbers of a save: all-time XP, stars, worlds cleared (>= 1 star), plus two plausibility
+  // inputs the server clamps against (graded answers, journeys finished). Nothing else leaves the device for it.
+  function summary(s) {
+    var stars = 0, worlds = 0, answers = 0, journeys = 0;
+    (ONA.LEVELS || []).forEach(function (l) {
+      var r = s.levels && s.levels[l.id];
+      if (l.bonus || !r) return;
+      stars += Math.max(0, Math.min(3, num(r.bestStars)));
+      if (r.bestStars >= 1) worlds++;
+    });
+    Object.keys(s.questions || {}).forEach(function (id) { answers += num(s.questions[id] && s.questions[id].seen); });
+    Object.keys(s.journeys || {}).forEach(function (id) { if (s.journeys[id] && s.journeys[id].done > 0) journeys++; });
+    return { xp: Math.max(0, Math.floor(num(s.xp))), stars: stars, worlds: worlds, answers: answers, journeys: journeys };
   }
 
   function normalize(s) {
@@ -128,14 +244,25 @@
     return s;
   }
 
-  var store = (ONA.store = { state: null, BOX_HOURS: BOX_HOURS, DEFAULT_SETTINGS: DEFAULT_SETTINGS, JOURNEY_XP: JOURNEY_XP, JOURNEY_SPEEDS: JOURNEY_SPEEDS, _migrate: migrate, _migrateSettings: migrateSettings, _migrateShip: migrateShip, _fresh: fresh });
+  var store = (ONA.store = { state: null, BOX_HOURS: BOX_HOURS, DEFAULT_SETTINGS: DEFAULT_SETTINGS, JOURNEY_XP: JOURNEY_XP, JOURNEY_SPEEDS: JOURNEY_SPEEDS, _migrate: migrate, _migrateSettings: migrateSettings, _migrateShip: migrateShip, _fresh: fresh,
+    KEY: KEY, V1_KEY: V1_KEY, IMPORT_MARK: IMPORT_MARK, VERSION: VERSION, MAX_SESSIONS: MAX_SESSIONS, importedV1: false,
+    merge: merge, sameProgress: sameProgress, hasProgress: hasProgress, summary: summary, normalize: function (s) { return normalize(clone(s)); },
+    onSave: null });
   store.now = function () { return Date.now(); };   // overridable in tests
 
   store.init = function () { store.state = load(); };
-  store.save = function () {
+  // kind: 'settings' for a settings-only write (per device, never synced); anything else is progress.
+  // onSave (js/account.js) only marks the cloud copy as stale; syncing waits for a session boundary.
+  store.save = function (kind) {
     try { localStorage.setItem(KEY, JSON.stringify(store.state)); }
     catch (e) { console.warn('ONA: could not save progress', e); }
+    if (store.onSave) { try { store.onSave(kind || 'progress'); } catch (e) { /* the save itself already happened */ } }
   };
+  // Adopt a whole save (a cloud merge result): normalized, saved, reported as kind 'sync' (not a local edit).
+  store.replace = function (s) { var keep = store.state && store.state.settings; store.state = normalize(clone(s)); if (keep) store.state.settings = keep; store.save('sync'); return store.state; };
+  // "Also clear this device": drop v2's progress (settings stay). The v1 save and the import mark are left alone,
+  // so the v1 copy is not imported again.
+  store.clearDevice = function () { var keep = store.state.settings; store.state = fresh(); store.state.settings = keep; store.save('clear'); };
 
   // Read or write one setting. Writes go through migrateSettings, so bad values are coerced
   // (volumes clamped to 0..1, unknown motion → 'auto') before they're saved.
@@ -148,7 +275,7 @@
     if (k === 'analytics' && typeof v === 'boolean') next.analyticsConsent = v ? 'granted' : 'denied';
     if (k === 'analyticsConsent' && v === null) next.analytics = DEFAULT_SETTINGS.analytics;   // back to "not answered"
     store.state.settings = migrateSettings(next);
-    if (!(opts && opts.noSave)) store.save();
+    if (!(opts && opts.noSave)) store.save('settings');
     return store.state.settings[k];
   };
 

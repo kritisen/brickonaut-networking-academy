@@ -5,13 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#060a1f">
-  <title>Brickonaut Networking Academy</title>
-  <meta name="description" content="Flight school for Databricks packet pilots: a space-themed trainer for networking fundamentals and Databricks networking.">
+  <title>Brickonaut Networking Academy v2</title>
+  <meta name="description" content="Flight school for Databricks packet pilots: a space-themed trainer for networking fundamentals and Databricks networking. v2: optional sign-in, cloud save and a leaderboard.">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="Brickonaut Networking Academy">
+  <meta property="og:title" content="Brickonaut Networking Academy v2">
   <meta property="og:description" content="Flight school for Databricks packet pilots: a space-themed trainer for networking fundamentals and Databricks networking.">
-  <meta property="og:url" content="https://kritisen.github.io/brickonaut-networking-academy/">
-  <meta property="og:image" content="https://kritisen.github.io/brickonaut-networking-academy/screenshots/social-preview.png">
+  <meta property="og:url" content="https://kritisen.github.io/brickonaut-networking-academy-v2/">
+  <meta property="og:image" content="https://kritisen.github.io/brickonaut-networking-academy-v2/screenshots/social-preview.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
@@ -41,6 +41,9 @@
       <button class="nav-btn" data-go="bay"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.2L3 17.8V21h3.2l6.3-6.3a4 4 0 0 0 5.2-5.4l-2.6 2.6-2.4-.6-.6-2.4z"/></svg>Repair Bay<span id="tb-bay-badge" class="badge hidden">0</span></button>
       <button class="nav-btn" data-go="journeys"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M10 8.5l5 3.5-5 3.5z"/></svg>Journeys</button>
       <button class="nav-btn" data-go="log"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Captain's Log</button>
+      <button class="nav-btn lb-nav" data-go="leaderboard" aria-label="Leaderboard"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10v5a5 5 0 0 1-10 0zM7 6H4a3 3 0 0 0 4 4M17 6h3a3 3 0 0 1-4 4M12 14v4M8 21h8l-1-3H9z"/></svg><span class="nav-label">Leaderboard</span></button>
+      <!-- Pilot ID / Sign in (js/account-ui.js): stays hidden unless js/backend-config.js is set (or ?backend=mock) -->
+      <button id="tb-account" class="icon-btn account-btn" type="button" aria-label="Sign in" title="Sign in" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/></svg></button>
       <button class="icon-btn settings-btn" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.84 9.17 L19.23 10.41 L21.49 10.55 L21.49 13.45 L19.23 13.59 L18.84 14.83 L18.23 15.99 L19.73 17.69 L17.69 19.73 L15.99 18.23 L14.83 18.84 L13.59 19.23 L13.45 21.49 L10.55 21.49 L10.41 19.23 L9.17 18.84 L8.01 18.23 L6.31 19.73 L4.27 17.69 L5.77 15.99 L5.16 14.83 L4.77 13.59 L2.51 13.45 L2.51 10.55 L4.77 10.41 L5.16 9.17 L5.77 8.01 L4.27 6.31 L6.31 4.27 L8.01 5.77 L9.17 5.16 L10.41 4.77 L10.55 2.51 L13.45 2.51 L13.59 4.77 L14.83 5.16 L15.99 5.77 L17.69 4.27 L19.73 6.31 L18.23 8.01Z"/><circle cx="12" cy="12" r="3.2"/></svg></button>
       <button class="icon-btn mute-btn" aria-label="Mute sound"></button>
     </nav>
@@ -69,6 +72,8 @@
       <div id="map-stage"></div>
       <aside id="mission-card" class="glass corners" aria-live="polite"></aside>
       <div class="map-legend"><kbd>←</kbd><kbd>→</kbd> pick world · <kbd>Enter</kbd> launch</div>
+      <!-- phones: the top bar has no room for a Leaderboard button, so the map carries one (css: .map-lb) -->
+      <button id="map-lb" class="btn ghost small map-lb" type="button" data-go="leaderboard"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10v5a5 5 0 0 1-10 0zM7 6H4a3 3 0 0 0 4 4M17 6h3a3 3 0 0 1-4 4M12 14v4M8 21h8l-1-3H9z"/></svg>Leaderboard</button>
     </section>
 
     <!-- MISSION -->
@@ -113,6 +118,7 @@
     <section class="screen scroll" id="screen-bay" aria-label="Repair Bay"></section>
     <section class="screen scroll" id="screen-log" aria-label="Captain's Log"></section>
     <section class="screen scroll" id="screen-journeys" aria-label="Journeys"></section>
+    <section class="screen scroll" id="screen-leaderboard" aria-label="Leaderboard"></section>
   </main>
 
   <!-- Commander dialog -->
@@ -134,7 +140,7 @@
   <aside id="consent" class="consent glass corners" aria-labelledby="consent-q" aria-describedby="consent-desc" hidden>
     <p class="consent-text"><b id="consent-q">Share anonymous usage stats?</b> <span id="consent-desc">Helps improve the game. No personal data from the game is sent.</span></p>
     <div class="consent-actions">
-      <a class="consent-more" href="https://github.com/kritisen/brickonaut-networking-academy#privacy" target="_blank" rel="noopener noreferrer">Details<span class="sr-only"> about usage stats (opens in a new tab)</span></a>
+      <a class="consent-more" href="privacy.html" target="_blank" rel="noopener noreferrer">Details<span class="sr-only"> about usage stats (opens in a new tab)</span></a>
       <button type="button" class="btn" id="consent-no">No</button>
       <button type="button" class="btn primary" id="consent-yes">Yes</button>
     </div>
@@ -165,6 +171,15 @@
   <script src="js/game.js"></script>
   <script src="js/analytics-config.js"></script>
   <script src="js/analytics.js"></script>
+  <!-- Accounts (optional; hidden with the blank js/backend-config.js). No third-party scripts: plain fetch to Neon. -->
+  <script src="js/backend-config.js"></script>
+  <script src="js/identity.js"></script>
+  <script src="js/backend/backend.js"></script>
+  <script src="js/backend/mock.js"></script>
+  <script src="js/backend/neon.js"></script>
+  <script src="js/account.js"></script>
+  <script src="js/account-ui.js"></script>
+  <script src="js/leaderboard.js"></script>
   <script src="js/main.js"></script>
 </body>
 </html>

@@ -12,7 +12,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const HOUR = 3600e3;
 
 function boot(savedJSON, mem = new Map()) {
-  if (savedJSON !== undefined) mem.set('ona.progress.v1', savedJSON);
+  if (savedJSON !== undefined) mem.set('bna.v2.progress', savedJSON);
   const sandbox = {
     console,
     localStorage: { getItem: (k) => (mem.has(k) ? mem.get(k) : null), setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) }
