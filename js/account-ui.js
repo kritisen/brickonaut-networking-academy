@@ -18,7 +18,7 @@
     '<p class="modal-text"><b>If you sign in</b> (Google or GitHub, optional), the game stores: your account id and the name and email address the provider shares (to sign you in; Neon Auth keeps them), ' +
     'a copy of your game progress (to restore it on any device), and your public profile: a generated space pseudonym, or your provider name only if you choose it. Your email address is never shown or published.</p>' +
     '<p class="modal-text"><b>Leaderboard:</b> signed-in pilots are listed under their public name with all-time XP, stars and worlds cleared. On by default under your pseudonym; turn it off any time in Pilot ID.</p>' +
-    '<p class="modal-text"><b>Your data:</b> Settings → Pilot account has <i>Download my data</i> (everything stored for your account, as JSON) and <i>Delete account</i> (removes your account, cloud save, profile and leaderboard entry). Signing out keeps this device\'s progress unless you choose to clear it.</p>' +
+    '<p class="modal-text"><b>Your data:</b> Settings → Pilot account has <i>Download my data</i> (what the game\'s database holds for your account, as JSON: sign-in record, linked providers, session details without tokens, profile, cloud save and leaderboard entry) and <i>Delete account</i> (removes your account, cloud save, profile and leaderboard entry). Signing out keeps this device\'s progress unless you choose to clear it.</p>' +
     '<p class="modal-text"><b>Where:</b> accounts and saves are stored with Neon (Postgres), the game\'s database provider. Usage stats, if you allow them, go to Google Analytics and never include your account, name or email.</p>' +
     '<p class="modal-text"><a href="privacy.html" target="_blank" rel="noopener">Full privacy note</a></p>' +
     '<div class="modal-actions"><button class="btn primary" data-close data-autofocus>Done</button></div>';
@@ -112,8 +112,9 @@
     return A().signIn(provider).then(function () {
       var f = A().consumeFresh(), st = A().state();
       refresh();
+      if (f.switched) toast('Loaded this account\'s own progress · the previous pilot\'s save stays backed up on this device', 'good');
       if (f.newProfile) openAccount({ welcome: true });
-      else toast('Signed in as ' + st.publicName + ' · progress synced', 'good');
+      else if (!f.switched) toast('Signed in as ' + st.publicName + ' · progress synced', 'good');
     }, function () { refresh(); toast('Sign-in didn\'t finish. Try again.', 'bad'); });
   }
   function openAccount(o) {
@@ -179,7 +180,11 @@
     });
     syncTopbar();
     // a redirect sign-in (Neon) comes back as a restored session with `fresh` set
-    A().ready().then(function () { var f = A().consumeFresh(); if (f.newProfile) openAccount({ welcome: true }); else if (f.fresh) toast('Signed in as ' + A().state().publicName, 'good'); });
+    A().ready().then(function () {
+      var f = A().consumeFresh();
+      if (f.switched) toast('Loaded this account\'s own progress · the previous pilot\'s save stays backed up on this device', 'good');
+      if (f.newProfile) openAccount({ welcome: true }); else if (f.fresh && !f.switched) toast('Signed in as ' + A().state().publicName, 'good');
+    });
   }
 
   ONA.accountUI = { init: init, settingsHtml: function () { return on() ? panelHtml() : ''; }, bindSettings: function () { if (on()) bindPanel(root.document.getElementById('acct-panel')); },

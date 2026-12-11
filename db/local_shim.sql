@@ -20,3 +20,4 @@ create table if not exists neon_auth."account" (id text primary key, "userId" te
 create table if not exists neon_auth."session" (id text primary key, "userId" text not null references neon_auth."user" (id) on delete cascade, token text, "expiresAt" timestamptz);
 insert into neon_auth."user" (id, name, email) values ('rls-test-u1', 'Ada Real', 'ada@example.com'), ('rls-test-u2', 'Grace Real', 'grace@example.com') on conflict do nothing;
 insert into neon_auth."account" (id, "userId", "providerId") values ('a1', 'rls-test-u1', 'google'), ('a2', 'rls-test-u2', 'github') on conflict do nothing;
+insert into neon_auth."session" (id, "userId", token, "expiresAt") values ('s1', 'rls-test-u1', 'secret-session-token', now() + interval '7 days') on conflict do nothing;

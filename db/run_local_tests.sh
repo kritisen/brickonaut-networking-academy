@@ -17,6 +17,15 @@ psql() { "$PG_BIN/psql" -h "$TMP" -p "$PORT" -U owner -d postgres -v ON_ERROR_ST
 psql -f db/local_shim.sql
 psql -f db/migrations/001_init.sql
 psql -f db/migrations/001_init.sql          # idempotent re-run
+# Minimal grants, read from the catalog: players hold no table privilege in schema app, and exactly these functions
+# are executable (guests: leaderboard only).
+tables="$(psql -At -c "select count(*) from information_schema.role_table_grants where table_schema = 'app' and grantee in ('authenticated', 'anonymous', 'PUBLIC')")"
+[ "$tables" = "0" ] || { psql -c "select grantee, table_name, privilege_type from information_schema.role_table_grants where table_schema = 'app' and grantee in ('authenticated', 'anonymous', 'PUBLIC')"; echo "FAIL: players hold $tables table privileges in schema app"; exit 1; }
+fns() { psql -At -c "select string_agg(p.proname, ',' order by p.proname) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'app' and has_function_privilege('$1', p.oid, 'execute')"; }
+want_auth="delete_my_account,export_my_data,get_profile,leaderboard,load_game,save_game,save_profile,submit_score"
+[ "$(fns authenticated)" = "$want_auth" ] || { echo "FAIL: authenticated can execute: $(fns authenticated) (want $want_auth)"; exit 1; }
+[ "$(fns anonymous)" = "leaderboard" ] || { echo "FAIL: anonymous can execute: $(fns anonymous) (want leaderboard)"; exit 1; }
+echo "  ok grants: no table privileges for players; authenticated → $want_auth; anonymous → leaderboard"
 out="$(psql -f db/test_rls.sql 2>&1)" || { echo "$out"; echo "FAIL: db/test_rls.sql"; exit 1; }
 echo "$out" | sed -E 's/^psql:[^ ]+ NOTICE:  /  /'
 left="$(psql -At -c 'select count(*) from app.profiles')"

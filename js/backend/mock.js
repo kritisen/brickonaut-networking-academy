@@ -83,6 +83,7 @@
       return call(function (db) { var s = db.saves[uid()]; return s ? clone(s) : null; });
     };
     A.saveSave = function (state, baseRev) {
+      state = state && typeof state === 'object' ? clone(state) : state;     // serialized at call time, like a request body
       return call(function (db) {
         var id = uid(), cur = db.saves[id], rev = cur ? cur.rev : 0;
         if (!state || typeof state !== 'object' || Array.isArray(state)) throw B.err('invalid', 'Save must be an object');
@@ -93,25 +94,30 @@
         return { ok: true, rev: rev + 1 };
       });
     };
-    A.getProfile = function () { return call(function (db) { return clone(db.profiles[uid()] || null); }); };
+    A.getProfile = function () { return call(function (db) { return publicProfile(db.profiles[uid()]); }); };
     A.saveProfile = function (p) {
       return call(function (db) {
         var I = ONA.identity, ps = I.cleanName(p && p.pseudonym), mode = p && p.nameMode === 'real' ? 'real' : 'pseudonym';
         if (!ps) throw B.err('invalid', 'Pseudonym required');
         var real = mode === 'real' ? I.cleanName(p.realName) || null : null;    // stored only while chosen
-        db.profiles[uid()] = { pseudonym: ps, nameMode: real ? 'real' : 'pseudonym', realName: real, showOnLeaderboard: !(p && p.showOnLeaderboard === false) };
+        var old = db.profiles[uid()];
+        db.profiles[uid()] = { pseudonym: ps, nameMode: real ? 'real' : 'pseudonym', realName: real, showOnLeaderboard: !(p && p.showOnLeaderboard === false),
+          createdAt: old && old.createdAt ? old.createdAt : A.now() };
         store(db);
-        return clone(db.profiles[uid()]);
+        return publicProfile(db.profiles[uid()]);
       });
     };
-    A.submitScore = function (summary) {
+    function publicProfile(p) { if (!p) return null; p = clone(p); delete p.createdAt; return p; }
+    // Like app.submit_score(): the numbers come from the STORED cloud save (derived + clamped here), not the caller.
+    A.submitScore = function () {
       return call(function (db) {
-        var id = uid(), now = A.now(), prev = db.scores[id] || null, L = B.LIMITS;
-        if (!db.profiles[id]) throw B.err('no_profile', 'Create a profile first');
+        var id = uid(), now = A.now(), prev = db.scores[id] || null, L = B.LIMITS, prof = db.profiles[id];
+        if (!prof) throw B.err('no_profile', 'Create a profile first');
+        if (!db.saves[id]) throw B.err('no_save', 'Save the game first');
         if (prev && now - prev.updatedAt < L.MIN_SUBMIT_SECONDS * 1000) return { ok: false, code: 'rate_limited' };
         var day = today(now), count = prev && prev.day === day ? prev.count : 0;
         if (count >= L.MAX_SUBMITS_PER_DAY) return { ok: false, code: 'rate_limited' };
-        var c = B.clampScore(summary, prev, now);
+        var c = B.clampScore(B.deriveScore(db.saves[id].state), prev, now, prof.createdAt || now);
         db.scores[id] = { xp: c.xp, stars: c.stars, worlds: c.worlds, answers: c.answers, journeys: c.journeys, updatedAt: now, day: day, count: count + 1 };
         store(db);
         return { ok: true, clamped: c.clamped, score: { xp: c.xp, stars: c.stars, worlds: c.worlds } };
@@ -143,8 +149,9 @@
     A.exportData = function () {
       return call(function (db) {
         var id = uid(), u = db.users[id] || {};
-        return { account: { id: id, provider: u.provider, name: u.name, email: u.email }, profile: clone(db.profiles[id] || null),
-          save: clone(db.saves[id] || null), leaderboard: clone(db.scores[id] || null) };
+        // same shape as app.export_my_data(): auth identity + sessions (without tokens) + every game row
+        return { account: { id: id, provider: u.provider, name: u.name, email: u.email }, sessions: me ? [{ provider: u.provider, current: true }] : [],
+          profile: clone(db.profiles[id] || null), save: clone(db.saves[id] || null), leaderboard: clone(db.scores[id] || null) };
       });
     };
     A.deleteAccount = function () {

@@ -184,8 +184,8 @@ To add a whole new world, save a data file like the example in step 1 (say `data
 
 Sign-in, cloud save and the leaderboard are optional and stay **hidden until `js/backend-config.js` holds the project's two public Neon URLs**. Guests never see a prompt and never touch the network. The design (Option A in the backend research plan) works like this:
 - **Sign-in:** the static site signs players in with **Neon Auth** (managed Better Auth; Google and GitHub).
-- **Data:** it reads and writes through the **Neon Data API** with the player's JWT.
-- **Security:** Postgres **row-level security** plus a few RPC functions. There's no server of our own and no secret in the frontend.
+- **Data:** it reads and writes through the **Neon Data API** with the player's JWT, calling RPC functions only.
+- **Security:** players hold no table privileges at all, only EXECUTE on a few `SECURITY DEFINER` functions that touch the caller's own rows. Postgres **row-level security** stays on every table as defence in depth. Leaderboard numbers are derived on the server from the stored save, never claimed by the client. There's no server of our own and no secret in the frontend.
 - **Schema, RLS and setup:** see [`db/README.md`](db/README.md).
 
 | | |
@@ -200,16 +200,18 @@ Sign-in, cloud save and the leaderboard are optional and stay **hidden until `js
 - **Your data:** *Settings → Pilot account* has **Download my data** and **Delete account**. There's also an in-game **Privacy** note and [`privacy.html`](privacy.html).
 
 **Cloud save and sync:**
-- **Local first.** `localStorage` stays the source of truth while playing. An answer only marks the cloud copy stale.
+- **Local first.** `localStorage` stays the source of truth while playing. An answer only bumps a local change counter.
 - **When it syncs:** at **session boundaries**: sign-in, reload, a world or journey finished, page hidden (one `keepalive` write), and coming back online.
-- **First sign-in:** if the cloud is empty, this device's progress is uploaded.
-- **Merge:** otherwise the game runs a **per-entity merge** (`ONA.store.merge`), so neither device loses progress:
-  - question counters take the max, and box/due come from the newer attempt
-  - level bests take the max
-  - journeys: done counts and latest dates take the max, the first date the earliest
-  - XP, streak and ship take the max
-  - sessions are united by (id, ts) and capped at 200
-  - settings stay per device
+- **Dirty tracking:** a sync records which local change it uploaded, so an answer given while an upload is in flight stays dirty and goes up at the next boundary. The leaderboard refresh is tracked separately: if it fails (offline, rate limit), it's retried at the next boundary even when the save has nothing new.
+- **First sign-in:** guest progress that no account owned yet is uploaded if the cloud is empty, or merged with the cloud save.
+- **Merge** (`ONA.store.merge`): neither device loses progress, and syncing the same save again never double counts.
+  - **Cumulative counters add up across devices:** XP, each question's seen / correct / wrong / earned / possible / time, level plays, journey runs and hints, and ship repairs. The save carries a small per-device ledger (`dev`, keyed by a random browser id in `bna.v2.device`). Each device's entry holds only what that device earned, the merge takes the max per device per counter, and the totals the game shows are the sum. For example, if two devices start from a shared 100 XP and one earns 50 while the other earns 60, both show 210 after syncing, however often they sync.
+  - **Best-of fields take the max:** level best stars / score / accuracy, best streak, ship tier. A question's box / due come from the newer attempt.
+  - **Journeys:** the first date is the earliest, the latest date the latest.
+  - **Sessions:** united by their immutable (id, ts) and capped at 200.
+  - **Settings:** stay per device.
+  - **Migration:** a save without a ledger (any guest or v1-imported save) is attributed as a whole to the device that wrote it, at its first sync.
+- **Account switching:** the device remembers which account its save belongs to (`bna.v2.owner`, kept across sign-out and account deletion). If a *different* account signs in on the same device, the local save is never merged into it or uploaded as it. It's kept as a local backup (`bna.v2.progress.backup`), and the device adopts that account's cloud save, or starts fresh if it has none.
 - **Concurrent writes:** saves are compare-and-swap on a `rev` counter, so a concurrent write from another device is merged and retried.
 - **Offline:** play carries on, and sync catches up at the next boundary. A cloud save from a newer game version is never overwritten (the player is asked to reload).
 
@@ -417,14 +419,20 @@ Everything below applies only once the backend is configured (see [Accounts (v2)
 
 **What's stored for a signed-in player:**
 - **Account:** the account id, plus the name and email the provider (Google or GitHub) shares. Neon Auth keeps these to sign the player in. The email is never shown in the game, never published, and never copied into game data.
-- **Cloud save:** one snapshot of the save, the same JSON as *Export JSON*.
+- **Cloud save:** one snapshot of the save, the same JSON as *Export JSON*, plus the per-device ledger (keyed by random browser ids that identify nothing else).
 - **Public profile:** the generated pseudonym, the *Show me on the leaderboard* choice, and the provider name **only while** the player chooses to show it.
-- **Leaderboard entry:** XP, stars, worlds, answers and journeys. Answers and journeys exist only for the server's plausibility clamps and are never shown.
+- **Leaderboard entry:** XP, stars, worlds, answers and journeys, all derived by the server from the stored save. Answers and journeys exist only for the server's plausibility clamps and are never shown.
 
 **What other players see:** only the public name, XP, stars and worlds, and only while *Show me on the leaderboard* is on. It's on by default, under the pseudonym, and can be turned off in one tap. `app.leaderboard()` returns those fields and nothing else.
 
 **Export and delete:**
-- *Download my data* returns everything stored for the account (`app.export_my_data()`).
+- *Download my data* (`app.export_my_data()`) returns what the game's database holds for the account:
+  - the Neon Auth user record (without the avatar URL)
+  - linked providers (provider and date, no OAuth tokens)
+  - session metadata (never the session token)
+  - the profile, the cloud save and the leaderboard entry
+
+  It does not include data held by Google or GitHub, or Neon's restore history.
 - *Delete account* removes the account, the cloud save, the profile and the leaderboard entry (`app.delete_my_account()`).
 - Deleted data can remain in Neon's point-in-time-restore history for the project's restore window.
 - Signing out keeps this device's progress unless the player ticks *Also clear this device*.
@@ -432,6 +440,17 @@ Everything below applies only once the backend is configured (see [Accounts (v2)
 **Processor:** Neon (Postgres, Neon Auth) stores the account data. The owner picks the region and should name it in `privacy.html`. Google and GitHub act only as identity providers.
 
 **No analytics link:** account data is never sent to analytics. No user id, name or email goes to Google Analytics (which is off in v2 anyway).
+
+**Tokens on this device (threat model):**
+- **The Data API JWT** (about 15 minutes) lives **in memory only**. It's refetched 60 s before it expires and dropped on any 401/403.
+- **A bearer session token** is kept in `localStorage` (`bna.v2.auth.bearer`) only if Neon Auth hands one out instead of a cookie (Phase 0 decides which). It has to live there so the session survives reloads. It's deleted on sign-out, on account deletion and on any 401 from the auth service. The adapter keeps nothing longer-lived than that.
+- **The risk:** anything in `localStorage` (or a non-`HttpOnly` token) is readable by script on this origin, so **an XSS bug means session theft**. The mitigations:
+  - no third-party script is loaded while analytics is off
+  - every player-supplied name is escaped and never inserted as HTML
+  - the backend accepts only the narrow RPC functions above, so a stolen session can at worst change or delete that one player's own data
+  - a Content-Security-Policy `<meta>` is the next hardening step (PLAN.md Phase 3)
+
+  Also note that `kritisen.github.io` is shared by every repository Pages site of the account. All of them are one origin and share this storage.
 
 ### Usage stats (Google Analytics)
 

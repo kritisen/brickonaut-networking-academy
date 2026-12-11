@@ -3,32 +3,60 @@
  *   ONA.account.init({ config, search, storage })   once at boot, after ONA.store.init(). → Promise
  *   ONA.account.enabled()   false with the shipped blank config (no ?backend=mock): then nothing below does anything,
  *                           no listener is attached and no request is ever made — the game is guest-only, as before.
- *   ONA.account.state()     { enabled, kind, status, user, profile, publicName, lastSyncAt, error }
+ *   ONA.account.state()     { enabled, kind, status, user, profile, publicName, lastSyncAt, dirty, scorePending, error }
  *   signIn(provider) / signOut({ clearDevice }) / setProfile(patch) / reroll()
  *   boundary(reason)        session boundaries from the game: 'run-end', 'journey', 'hide', 'online'
- *   sync(reason)            load → per-entity merge (ONA.store.merge) → write back if needed → submit score
+ *   sync(reason)            load → per-entity merge (ONA.store.merge) → write back if needed → refresh the score
  *   leaderboard({ force })  cached for 60 s (no polling: fetched only when the screen opens)
  *   exportData() / deleteAccount()
  *   onChange(fn)            UI listeners (topbar, settings, leaderboard)
  *
- * localStorage stays the source of truth while playing: answers only mark the cloud copy stale (store.onSave);
+ * localStorage stays the source of truth while playing: answers only bump a local change counter (store.onSave);
  * syncing waits for a boundary (a world or journey finished, the page hidden, coming back online, sign-in, reload).
  * Offline or failing syncs are retried at the next boundary; play is never blocked on the network.
- * Meta (per device): localStorage 'bna.v2.account' = { userId, rev, dirty, lastSyncAt, profile, lastScore }.
+ *
+ * Per-device keys:
+ *   'bna.v2.account'  { userId, rev, gen, syncedGen, scorePending, lastSyncAt, profile }: this sign-in. gen counts
+ *                     local changes; the save is clean only when the change a sync uploaded is still the latest one
+ *                     (syncedGen === gen), so a change made while a sync is in flight stays dirty.
+ *   'bna.v2.owner'    { userId }: the account this device's save belongs to. Survives sign-out and account deletion.
+ *                     Signing in with a DIFFERENT account never merges or uploads this save: it is backed up
+ *                     locally ('bna.v2.progress.backup') and the other account's cloud save is adopted (or, if it
+ *                     has none, the device starts fresh for it). Guest progress no account ever owned is uploaded
+ *                     on the first sign-in.
+ *   'bna.v2.device'   a random id for this browser: the key of this device's entry in the save's ledger (store.js).
  */
 (function (root) {
   'use strict';
   var ONA = (root.ONA = root.ONA || {});
-  var META_KEY = 'bna.v2.account', BACKUP_KEY = 'bna.v2.progress.backup', CACHE_MS = 60000;
+  var META_KEY = 'bna.v2.account', OWNER_KEY = 'bna.v2.owner', DEVICE_KEY = 'bna.v2.device', BACKUP_KEY = 'bna.v2.progress.backup', CACHE_MS = 60000;
   var listeners = [];
-  var S = { enabled: false, kind: null, adapter: null, status: 'off', user: null, profile: null, error: null, ready: null,
-    busy: null, again: false, lb: null, ls: null, providers: [] };
+  var S = fresh();
   var meta = {};
+  function fresh() {
+    return { enabled: false, kind: null, adapter: null, status: 'off', user: null, profile: null, error: null, ready: null,
+      busy: null, again: false, lb: null, ls: null, providers: [], localChanges: 0 };
+  }
 
   function store() { return ONA.store; }
   function now() { return Date.now(); }
-  function readMeta() { try { var m = JSON.parse(S.ls.getItem(META_KEY) || '{}'); return m && typeof m === 'object' ? m : {}; } catch (e) { return {}; } }
-  function writeMeta() { try { S.ls.setItem(META_KEY, JSON.stringify(meta)); } catch (e) { /* private mode: in memory only */ } }
+  function readJson(k) { try { var m = JSON.parse(S.ls.getItem(k) || 'null'); return m && typeof m === 'object' ? m : null; } catch (e) { return null; } }
+  function writeJson(k, v) { try { if (v == null) S.ls.removeItem(k); else S.ls.setItem(k, JSON.stringify(v)); } catch (e) { /* private mode: in memory only */ } }
+  function writeMeta() { writeJson(META_KEY, meta); }
+  function owner() { var o = readJson(OWNER_KEY); return o && o.userId ? String(o.userId) : null; }
+  function setOwner(id) { writeJson(OWNER_KEY, id ? { userId: id, ts: now() } : null); }
+  function deviceId() {
+    var id = null; try { id = S.ls.getItem(DEVICE_KEY); } catch (e) { id = null; }
+    if (!id) {
+      var c = root.crypto, r = '';
+      if (c && c.getRandomValues) { var a = new Uint32Array(3); c.getRandomValues(a); r = Array.prototype.map.call(a, function (x) { return x.toString(36); }).join(''); }
+      else r = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+      id = 'd-' + r.slice(0, 18);
+      try { S.ls.setItem(DEVICE_KEY, id); } catch (e) { /* in memory only */ }
+    }
+    return id;
+  }
+  function dirty() { return (meta.gen || 0) !== (meta.syncedGen || 0); }
   function emit() { listeners.slice().forEach(function (fn) { try { fn(state()); } catch (e) { /* a listener must not break sync */ } }); }
   function setStatus(s, e) { S.status = s; S.error = e || null; emit(); }
   function signedIn() { return S.enabled && !!S.user; }
@@ -38,7 +66,8 @@
     return { enabled: S.enabled, kind: S.kind, status: S.status, providers: S.providers.slice(),
       user: S.user ? { id: S.user.id, name: S.user.name || '', provider: S.user.provider || null } : null,   // never the email
       profile: S.profile ? JSON.parse(JSON.stringify(S.profile)) : null, publicName: publicName(),
-      lastSyncAt: meta.lastSyncAt || 0, dirty: !!meta.dirty, localChanges: S.localChanges || 0, error: S.error ? String(S.error.code || S.error.message || S.error) : null };
+      lastSyncAt: meta.lastSyncAt || 0, dirty: dirty(), scorePending: !!meta.scorePending, localChanges: S.localChanges,
+      error: S.error ? String(S.error.code || S.error.message || S.error) : null };
   }
 
   function init(opts) {
@@ -48,9 +77,9 @@
     if (!picked.adapter) { S.enabled = false; S.status = 'off'; S.ready = Promise.resolve(state()); return S.ready; }
     S.enabled = true; S.kind = picked.kind; S.adapter = picked.adapter;
     S.providers = ONA.backend.providers(opts.config || root.BACKEND_CONFIG);
-    meta = readMeta();
+    meta = readJson(META_KEY) || {};
     S.profile = meta.profile || null;
-    store().onSave = function (kind) { if (kind !== 'settings' && kind !== 'sync') { if (!meta.dirty) { meta.dirty = true; writeMeta(); } } };
+    store().onSave = function (kind) { if (kind !== 'settings' && kind !== 'sync') { meta.gen = (meta.gen || 0) + 1; writeMeta(); } };
     if (!opts.noListeners && root.addEventListener) {
       if (root.document && root.document.addEventListener) root.document.addEventListener('visibilitychange', function () { if (root.document.visibilityState === 'hidden') boundary('hide'); });
       root.addEventListener('pagehide', function () { boundary('hide'); });
@@ -70,11 +99,10 @@
   // After a sign-in (fresh: the player just pressed Sign in) or a restored session (reload).
   function onSignedIn(session, fresh) {
     S.user = session.user;
-    var switched = meta.userId && meta.userId !== S.user.id;
-    if (switched) { meta = { userId: S.user.id }; S.profile = null; }
+    if (meta.userId && meta.userId !== S.user.id) { meta = { gen: meta.gen || 0 }; S.profile = null; }   // a different session
     meta.userId = S.user.id; delete meta.pendingSignIn; writeMeta();
     setStatus('syncing');
-    return ensureProfile().then(function () { return sync(fresh ? 'sign-in' : 'restore', { switched: switched }); })
+    return ensureProfile().then(function () { return sync(fresh ? 'sign-in' : 'restore'); })
       .then(function () { S.fresh = fresh; emit(); }, function (e) { setStatus(isNetwork(e) ? 'offline' : 'error', e); });
   }
 
@@ -88,41 +116,56 @@
   }
 
   function isNetwork(e) { return !!e && (e.code === 'network' || /network|fetch|offline/i.test(String(e.message || ''))); }
-  function backup(s) { try { S.ls.setItem(BACKUP_KEY, JSON.stringify({ ts: now(), state: s })); } catch (e) { /* best effort */ } }
+  function backup(s, ownerId) { try { S.ls.setItem(BACKUP_KEY, JSON.stringify({ ts: now(), owner: ownerId || null, state: s })); } catch (e) { /* best effort */ } }
+  function err(code) { var e = new Error(code); e.code = code; return e; }
 
-  // Merge local + cloud, write back whichever side is behind. One sync at a time; a request during a sync re-runs it.
-  function sync(reason, o) {
-    o = o || {};
+  // Merge local + cloud and write back whichever side is behind. One sync at a time; a request during a sync re-runs it.
+  function sync() {
     if (!signedIn()) return Promise.resolve(state());
     if (S.busy) { S.again = true; return S.busy; }
-    var st = store();
+    var st = store(), uid = S.user.id, me = deviceId(), gen = 0, wrote = false;
     setStatus('syncing');
-    var write = function (merged, rev, tries) {
-      return S.adapter.saveSave(merged, rev).then(function (r) {
-        if (r.ok) return r.rev;
-        if (r.conflict && tries > 0) {                           // another device wrote in between: merge again
-          if (r.schema > st.VERSION) throw Object.assign(new Error('update'), { code: 'update' });
+    var replaced = function (s) { backup(st.state, owner()); st.replace(s); S.localChanges++; };
+    var write = function (rev, tries) {
+      gen = meta.gen || 0;                                      // the local change this upload carries
+      st.attribute(st.state, me);
+      return S.adapter.saveSave(st.state, rev).then(function (r) {
+        if (r.ok) { wrote = true; return r.rev; }
+        if (r.conflict && tries > 0) {                          // another device wrote in between: merge again
+          if (r.schema > st.VERSION) throw err('update');
           var again = st.merge(st.state, r.state);
-          if (!st.sameProgress(again, st.state)) { backup(st.state); st.replace(again); S.localChanges = (S.localChanges || 0) + 1; }
-          return write(st.state, r.rev, tries - 1);
+          if (!st.sameProgress(again, st.state)) replaced(again);
+          return write(r.rev, tries - 1);
         }
-        throw Object.assign(new Error('conflict'), { code: 'conflict' });
+        throw err('conflict');
       });
     };
     S.busy = S.adapter.loadSave().then(function (cloud) {
-      if (!cloud) return write(st.state, 0, 2);
-      if (cloud.schema > st.VERSION || (cloud.state && cloud.state.version > st.VERSION)) throw Object.assign(new Error('update'), { code: 'update' });
-      // Another account used this device last: its local progress is not merged into this account (backed up).
-      var merged = o.switched ? st.normalize(cloud.state) : st.merge(st.state, cloud.state);
-      if (!st.sameProgress(merged, st.state)) { backup(st.state); st.replace(merged); S.localChanges = (S.localChanges || 0) + 1; }
+      if (cloud && (cloud.schema > st.VERSION || (cloud.state && cloud.state.version > st.VERSION))) throw err('update');
+      var prev = owner();
+      if (prev && prev !== uid) {
+        // This device's save belongs to another account: keep it as a local backup, never mix it into this one.
+        replaced(cloud ? st.normalize(cloud.state) : resetProgress(st.state));
+        setOwner(uid); S.switched = true;
+        if (cloud) { gen = meta.gen || 0; meta.scorePending = true; return cloud.rev; }
+        return write(0, 2);
+      }
+      setOwner(uid);                                            // guest progress (or already ours) now belongs to uid
+      gen = meta.gen || 0;
+      st.attribute(st.state, me);
+      if (!cloud) return write(0, 2);
+      var merged = st.merge(st.state, cloud.state);
+      if (!st.sameProgress(merged, st.state)) replaced(merged);
       if (st.sameProgress(st.state, cloud.state)) return cloud.rev;
-      return write(st.state, cloud.rev, 2);
+      return write(cloud.rev, 2);
     }).then(function (rev) {
-      meta.rev = rev; meta.dirty = false; meta.lastSyncAt = now(); writeMeta();
+      meta.rev = rev; meta.syncedGen = gen; meta.lastSyncAt = now();
+      if (wrote) meta.scorePending = true;
+      writeMeta();
       return submitScore();
     }).then(function () {
       S.busy = null; setStatus('synced');
-      if (S.again) { S.again = false; if (meta.dirty) return sync('again'); }
+      if (S.again) { S.again = false; if (dirty()) return sync(); }
       return state();
     }, function (e) {
       S.busy = null; S.again = false;
@@ -131,30 +174,37 @@
     });
     return S.busy;
   }
+  // A fresh save that keeps this device's settings (the other account's progress stays only in the backup).
+  function resetProgress(cur) { var f = store()._fresh(); f.settings = cur.settings; return f; }
 
-  // Leaderboard numbers go up only when they changed, the player is shown on the board, and not too often
-  // (the server also rate-limits: 'rate_limited' just waits for the next boundary).
+  // The server derives the leaderboard numbers from the stored cloud save (app.submit_score); the client only asks
+  // for a refresh after a save was written. Pending until it succeeds: a failure (offline, rate limit) is retried at
+  // the next boundary, even when the save itself has nothing new.
   function submitScore() {
-    if (!S.profile || S.profile.showOnLeaderboard === false) return Promise.resolve();
-    var sum = store().summary(store().state), key = JSON.stringify(sum);
-    if (meta.lastScore === key) return Promise.resolve();
-    return S.adapter.submitScore(sum).then(function (r) {
-      if (r && r.ok) { meta.lastScore = key; writeMeta(); S.lb = null; }
-    }, function (e) { if (isNetwork(e)) throw e; /* score errors never fail the save sync */ });
+    if (!meta.scorePending || !S.profile || S.profile.showOnLeaderboard === false) return Promise.resolve();
+    return S.adapter.submitScore().then(function (r) {
+      if (r && r.ok) { meta.scorePending = false; writeMeta(); S.lb = null; }
+    }, function (e) { if (isNetwork(e)) throw e; /* other score errors never fail the save sync; still pending */ });
   }
 
   function boundary(reason) {
-    if (!signedIn() || !meta.dirty) return Promise.resolve(state());
+    if (!signedIn()) return Promise.resolve(state());
+    if (!dirty()) {
+      if (!meta.scorePending || S.busy || reason === 'hide') return Promise.resolve(state());
+      return submitScore().then(function () { emit(); return state(); }, function () { return state(); });
+    }
     if (reason === 'hide') {
       // page going away: one compare-and-swap write with keepalive (no read first). A conflict is merged on the
-      // next load; nothing is lost because the local save stays as it is.
-      if (S.busy) return S.busy;
+      // next load; nothing is lost because the local save stays as it is. Only for a save this account owns.
+      if (S.busy || owner() !== S.user.id) return S.busy || Promise.resolve(state());
+      var g = meta.gen || 0;
+      store().attribute(store().state, deviceId());
       return S.adapter.saveSave(store().state, meta.rev || 0, { keepalive: true }).then(function (r) {
-        if (r && r.ok) { meta.rev = r.rev; meta.dirty = false; meta.lastSyncAt = now(); writeMeta(); emit(); }
+        if (r && r.ok) { meta.rev = r.rev; meta.syncedGen = g; meta.scorePending = true; meta.lastSyncAt = now(); writeMeta(); emit(); }
         return state();
       }, function () { return state(); });
     }
-    return sync(reason);
+    return sync();
   }
 
   function signIn(provider) {
@@ -166,15 +216,20 @@
     }, function (e) { delete meta.pendingSignIn; writeMeta(); setStatus('guest', e); throw e; });
   }
 
-  // Keeps the local save (it's the player's) unless clearDevice. Pending changes get one last push first.
+  // Keeps the local save (it's the player's; the owner id stays, so another account never absorbs it) unless
+  // clearDevice. Pending changes get one last push first.
   function signOut(o) {
     o = o || {};
     if (!signedIn()) return Promise.resolve(state());
-    var flush = meta.dirty ? sync('sign-out').catch(function () { /* offline: the local save still has it */ }) : Promise.resolve();
+    var flush = dirty() ? sync().catch(function () { /* offline: the local save still has it */ }) : Promise.resolve();
     return flush.then(function () { return S.adapter.signOut(); }).catch(function () { /* still sign out locally */ }).then(function () {
       S.user = null; S.profile = null; S.lb = null;
-      meta = {}; writeMeta();
-      if (o.clearDevice) { store().clearDevice(); try { S.ls.removeItem(BACKUP_KEY); } catch (e) { /* ignore */ } }
+      meta = { gen: meta.gen || 0, syncedGen: meta.gen || 0 }; writeMeta();
+      if (o.clearDevice) {
+        store().clearDevice(); setOwner(null);
+        meta.syncedGen = meta.gen; writeMeta();
+        try { S.ls.removeItem(BACKUP_KEY); } catch (e) { /* ignore */ }
+      }
       setStatus('guest');
       return state();
     });
@@ -191,7 +246,7 @@
     return S.adapter.saveProfile(next).then(function (saved) {
       var shown = S.profile.showOnLeaderboard !== false;
       S.profile = saved; meta.profile = saved; S.lb = null;
-      if (saved.showOnLeaderboard !== false && !shown) delete meta.lastScore;       // re-joined: submit again
+      if (saved.showOnLeaderboard !== false && !shown) meta.scorePending = true;      // re-joined: refresh the entry
       writeMeta(); emit();
       return saved.showOnLeaderboard !== false ? submitScore().catch(function () {}).then(state) : state();
     });
@@ -215,10 +270,11 @@
       return { exportedAt: new Date().toISOString(), game: 'Brickonaut Networking Academy v2', account: cloud, thisDevice: store().state };
     });
   }
+  // The local save stays (and stays marked as the deleted account's, so a later account never absorbs it).
   function deleteAccount() {
     if (!signedIn()) return Promise.reject(new Error('Not signed in'));
     return S.adapter.deleteAccount().then(function () {
-      S.user = null; S.profile = null; S.lb = null; meta = {}; writeMeta();
+      S.user = null; S.profile = null; S.lb = null; meta = { gen: meta.gen || 0, syncedGen: meta.gen || 0 }; writeMeta();
       setStatus('guest');
       return state();
     });
@@ -228,8 +284,9 @@
     init: init, enabled: function () { return S.enabled; }, state: state, signedIn: signedIn, ready: function () { return S.ready || Promise.resolve(state()); },
     signIn: signIn, signOut: signOut, setProfile: setProfile, reroll: reroll, sync: sync, boundary: boundary,
     leaderboard: leaderboard, exportData: exportData, deleteAccount: deleteAccount,
-    onChange: function (fn) { listeners.push(fn); }, consumeFresh: function () { var f = { fresh: !!S.fresh, newProfile: !!S.newProfile }; S.fresh = false; S.newProfile = false; return f; },
-    adapter: function () { return S.adapter; }, META_KEY: META_KEY, BACKUP_KEY: BACKUP_KEY, CACHE_MS: CACHE_MS,
-    _reset: function () { listeners = []; S = { enabled: false, kind: null, adapter: null, status: 'off', user: null, profile: null, error: null, ready: null, busy: null, again: false, lb: null, ls: null, providers: [] }; meta = {}; }
+    onChange: function (fn) { listeners.push(fn); }, consumeFresh: function () { var f = { fresh: !!S.fresh, newProfile: !!S.newProfile, switched: !!S.switched }; S.fresh = false; S.newProfile = false; S.switched = false; return f; },
+    adapter: function () { return S.adapter; }, owner: function () { return S.ls ? owner() : null; }, deviceId: function () { return deviceId(); },
+    META_KEY: META_KEY, OWNER_KEY: OWNER_KEY, DEVICE_KEY: DEVICE_KEY, BACKUP_KEY: BACKUP_KEY, CACHE_MS: CACHE_MS,
+    _reset: function () { listeners = []; S = fresh(); meta = {}; }
   };
 })(typeof window !== 'undefined' ? window : this);

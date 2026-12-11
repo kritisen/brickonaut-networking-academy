@@ -18,7 +18,8 @@
  *                              | { conflict: true, state, rev, schema }. opts.keepalive: fire-and-forget on page hide
  *   getProfile()               → { pseudonym, nameMode, realName, showOnLeaderboard } | null
  *   saveProfile(profile)       → the stored profile
- *   submitScore(summary)       { xp, stars, worlds, answers, journeys } → { ok, clamped, score } | { ok: false, code }
+ *   submitScore()              refresh my leaderboard entry FROM MY STORED CLOUD SAVE (the server derives and clamps
+ *                              the numbers; nothing is claimed by the client) → { ok, clamped, score } | { ok: false, code }
  *   leaderboard(limit)         → { rows: [{ rank, name, xp, stars, worlds, me }], me: {...} | null, total }
  *                              works signed out too (no `me`)
  *   exportData()               → everything stored for this account (JSON)
@@ -33,17 +34,32 @@
   // a journey's first completion pays 40 XP. 6 worlds × 3 stars.
   var LIMITS = {
     MAX_XP_PER_ANSWER: 600, JOURNEY_XP: 40, MAX_STARS: 18, MAX_WORLDS: 6, MAX_JOURNEYS: 100,
-    MAX_ANSWERS_FIRST: 100000,          // first submission of an account (an imported long-time save)
+    MAIN_WORLDS: ['1', '2', '3', '4', '5', '6'],
     ANSWERS_PER_SECOND: 1, ANSWERS_BURST: 500,
     MIN_SUBMIT_SECONDS: 30, MAX_SUBMITS_PER_DAY: 200,
     MAX_XP: 10000000, LEADERBOARD_SIZE: 50
   };
 
   function int(v, max) { v = Math.floor(Number(v)); return isFinite(v) && v > 0 ? Math.min(v, max) : 0; }
-  // next: submitted summary; prev: the stored entry ({ xp, answers, updatedAt } or null). Returns the stored entry.
-  function clampScore(next, prev, nowMs) {
+  // The leaderboard numbers of a stored save, computed on the server side (never claimed by the client):
+  // app.derive_score() in db/migrations/001_init.sql does exactly this. xp, stars (<= 3 per main world), worlds
+  // (main worlds with >= 1 star), answers (sum of seen), journeys (done > 0).
+  function deriveScore(state) {
+    var s = state && typeof state === 'object' ? state : {}, lv = s.levels || {}, q = s.questions || {}, j = s.journeys || {};
+    var stars = 0, worlds = 0, answers = 0, journeys = 0;
+    LIMITS.MAIN_WORLDS.forEach(function (id) { var b = int(lv[id] && lv[id].bestStars, 3); stars += b; if (b >= 1) worlds++; });
+    Object.keys(q).forEach(function (id) { answers += int(q[id] && q[id].seen, Infinity); });
+    Object.keys(j).forEach(function (id) { if (int(j[id] && j[id].done, Infinity) > 0) journeys++; });
+    return { xp: int(s.xp, Infinity), stars: stars, worlds: worlds, answers: answers, journeys: journeys };
+  }
+  // next: the derived numbers; prev: the stored entry ({ xp, answers, updatedAt } or null); createdMs: when the
+  // account's profile was created. Answers can grow by at most 1 per second (+ a burst of 500) since the last entry,
+  // or since the account was created for the first one: an imported long-time save counts in full after a while,
+  // a forged one can't jump the board. Returns the entry to store.
+  function clampScore(next, prev, nowMs, createdMs) {
     var L = LIMITS, n = next || {};
-    var maxAnswers = prev ? int(prev.answers, Infinity) + Math.floor(Math.max(0, nowMs - prev.updatedAt) / 1000 * L.ANSWERS_PER_SECOND) + L.ANSWERS_BURST : L.MAX_ANSWERS_FIRST;
+    var since = prev ? prev.updatedAt : (createdMs || nowMs);
+    var maxAnswers = (prev ? int(prev.answers, Infinity) : 0) + Math.floor(Math.max(0, nowMs - since) / 1000 * L.ANSWERS_PER_SECOND) + L.ANSWERS_BURST;
     var answers = int(n.answers, maxAnswers);
     var journeys = int(n.journeys, L.MAX_JOURNEYS);
     var stars = int(n.stars, L.MAX_STARS);
@@ -73,6 +89,6 @@
   function err(code, message) { var e = new Error(message || code); e.code = code; return e; }
 
   ONA.backend = { pick: pick, register: function (kind, factory) { adapters[kind] = factory; }, configured: configured, providers: providers,
-    validUrl: validUrl, clampScore: clampScore, LIMITS: LIMITS, err: err,
+    validUrl: validUrl, clampScore: clampScore, deriveScore: deriveScore, LIMITS: LIMITS, err: err,
     PROVIDER_LABELS: { google: 'Google', github: 'GitHub' } };
 })(typeof window !== 'undefined' ? window : this);

@@ -19,7 +19,15 @@
   'use strict';
   var ONA = (root.ONA = root.ONA || {});
   var B = ONA.backend;
-  var BEARER_KEY = 'bna.v2.auth.bearer';       // only used if Neon Auth hands out a bearer session token (VERIFY)
+  // Token handling (threat model in README → Privacy → Tokens on this device):
+  //   * the Data API JWT lives in memory only (never in storage), is refetched 60 s before it expires, and is
+  //     dropped on any 401/403;
+  //   * a bearer SESSION token is stored in localStorage only if Neon Auth hands one out instead of a cookie (VERIFY),
+  //     because the session must survive reloads; it is removed on sign-out, on account deletion and on any 401.
+  //   Anything stored in localStorage is readable by script on this origin, so an XSS bug = session theft: the game
+  //   loads no third-party script while analytics is off, escapes every player-supplied name, and never puts a
+  //   name into innerHTML unescaped.
+  var BEARER_KEY = 'bna.v2.auth.bearer';
   var SCHEMA = 'app';
 
   function neon(cfg, opts) {
@@ -52,7 +60,8 @@
           if (nt) setBearer(nt);
           var jt = r.headers && r.headers.get && r.headers.get('set-auth-jwt');        // VERIFY: JWT plugin header
           if (jt) { jwt = jt; jwtExp = expOf(jt); }
-          if (r.status === 401) return null;
+          // 401 = the session is gone (expired, revoked, signed out elsewhere): drop the stored bearer token at once
+          if (r.status === 401) { setBearer(null); jwt = null; jwtExp = 0; return null; }
           if (!r.ok) throw B.err('http_' + r.status, 'Auth ' + path + ' failed (' + r.status + ')');
           return r.status === 204 ? null : r.text().then(function (s) { return s ? JSON.parse(s) : null; });
         });
@@ -163,8 +172,9 @@
       return rpc('save_profile', { p_pseudonym: p.pseudonym, p_name_mode: p.nameMode === 'real' ? 'real' : 'pseudonym',
         p_real_name: p.nameMode === 'real' ? p.realName || null : null, p_show: p.showOnLeaderboard !== false }).then(fromRow);
     };
-    A.submitScore = function (s) {
-      return rpc('submit_score', { p_xp: s.xp, p_stars: s.stars, p_worlds: s.worlds, p_answers: s.answers, p_journeys: s.journeys }).then(function (r) {
+    // No arguments: the server derives the numbers from the stored cloud save (app.submit_score).
+    A.submitScore = function () {
+      return rpc('submit_score', {}).then(function (r) {
         r = Array.isArray(r) ? r[0] : r;
         return { ok: true, clamped: !!(r && r.clamped), score: r && { xp: r.xp, stars: r.stars, worlds: r.worlds } };
       }, function (e) { if (e.code === 'rate_limited') return { ok: false, code: 'rate_limited' }; throw e; });

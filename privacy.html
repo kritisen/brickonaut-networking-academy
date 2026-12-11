@@ -29,16 +29,19 @@
     <p>You can sign in with Google or GitHub to keep your progress in the cloud and join the leaderboard. Then the game stores:</p>
     <ul>
       <li><b>Your account</b>: an account id and the name and email address your provider shares, kept by Neon Auth to sign you in. The email is never shown in the game or published.</li>
-      <li><b>Your game progress</b>: one copy of your save, so it can be restored on any device. It syncs when you finish a world or a journey, close the page, or reload, never on every answer.</li>
+      <li><b>Your game progress</b>: one copy of your save, so it can be restored on any device. It syncs when you finish a world or a journey, close the page, or reload, never on every answer. To add up progress from several devices, the save also keeps a random id for each browser you play on (not linked to the device or to you in any other way).</li>
       <li><b>Your public profile</b>: a generated space pseudonym (re-rollable), whether you appear on the leaderboard, and your provider name only if you choose to show it instead of the pseudonym.</li>
     </ul>
-    <p>Signing out keeps this device's progress unless you choose "Also clear this device".</p>
+    <p>Signing out keeps this device's progress unless you choose "Also clear this device". That progress stays tied to your account on this device: if someone else signs in here afterwards, it is kept aside as a local backup and never merged into their account.</p>
+
+    <h2>Sign-in tokens on this device</h2>
+    <p>The short-lived token the game uses to reach the database (about 15 minutes) is kept in memory only. If the sign-in service hands out a longer-lived session token instead of a cookie, it is kept in this browser's storage so you stay signed in after a reload, and it is deleted when you sign out, delete your account, or the session expires. Anything in browser storage can be read by scripts running on this site, which is why the game loads no third-party scripts while usage stats are off and never shows player names as code. On a shared computer, sign out when you're done.</p>
 
     <h2>Leaderboard</h2>
     <p>Signed-in players are listed under their public name with all-time XP, stars and worlds cleared. This is on by default, under the pseudonym. Switch off "Show me on the leaderboard" in Settings → Pilot account or on the Leaderboard screen at any time; your progress still syncs.</p>
 
     <h2>Your data</h2>
-    <p>Settings → Pilot account → <b>Download my data</b> gives you everything stored for your account as a JSON file. <b>Delete account</b> removes your account, cloud save, public profile and leaderboard entry. Deleted data can remain in the database provider's point-in-time-restore history for the length of its restore window, then it is gone. Captain's Log → Export JSON exports this device's progress at any time, signed in or not.</p>
+    <p>Settings → Pilot account → <b>Download my data</b> gives you, as a JSON file, what the game's database holds for your account: the sign-in record (name, email, dates), the linked provider (Google or GitHub), your sessions' details (dates and, if recorded, browser and IP, never the session token itself), your public profile, your cloud save and your leaderboard entry. It doesn't include what Google or GitHub hold about you, or the database provider's restore history. <b>Delete account</b> removes your account, cloud save, public profile and leaderboard entry. Deleted data can remain in the database provider's point-in-time-restore history for the length of its restore window, then it is gone. Captain's Log → Export JSON exports this device's progress at any time, signed in or not.</p>
 
     <h2>Who processes it</h2>
     <ul>

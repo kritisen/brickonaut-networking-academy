@@ -1,14 +1,17 @@
 -- Brickonaut Networking Academy v2: accounts, cloud saves, leaderboard (Neon Postgres + Neon Auth + Data API).
 -- Apply once in the Neon SQL editor on the project's main branch (see db/README.md). Safe to re-run: every object
--- is created with IF NOT EXISTS / OR REPLACE.
+-- is created with IF NOT EXISTS / OR REPLACE, and old function signatures are dropped first.
 --
 -- Security model: the browser calls the Data API with the player's Neon Auth JWT. The Data API maps it to the role
--- `authenticated` (no JWT: `anonymous`), and auth.user_id() returns the JWT `sub`. Every table has row-level
--- security, so a player can only ever read or write their own rows. The only cross-player read is
--- app.leaderboard(), a SECURITY DEFINER function that returns public fields only (public name, XP, stars, worlds):
--- never an id, an email, or a real name the player did not choose to show.
--- Leaderboard numbers can only be written through app.submit_score() (SECURITY DEFINER), which applies the sanity
--- clamps and the rate limit; the table itself is read-only for players.
+-- `authenticated` (no JWT: `anonymous`), and auth.user_id() returns the JWT `sub`.
+--   * Players get NO table privileges at all: only EXECUTE on the RPC functions below. Each function is SECURITY
+--     DEFINER, pinned to search_path app, and reads or writes only the caller's own rows (user_id = auth.user_id()).
+--   * Row-level security is still enabled on every table with own-row policies, as defence in depth: if a table
+--     privilege is ever granted by mistake, a player still sees only their own rows (db/test_rls.sql checks both).
+--   * The only cross-player read is app.leaderboard(): public fields only (public name, XP, stars, worlds), never an
+--     id, an email, or a real name the player did not choose to show.
+--   * Leaderboard numbers are never taken from the client: app.submit_score() derives them from the caller's STORED
+--     cloud save (app.derive_score), clamps them (app.clamp_score) and rate-limits the refresh.
 --
 -- Scale to zero: no cron, no polling, no LISTEN/NOTIFY, no background workers. The compute only wakes when a
 -- player syncs (session boundaries) or opens the leaderboard (cached 60 s in the browser).
@@ -17,7 +20,7 @@
 --   * the Data API roles are named `authenticated` and `anonymous` (the grants below skip a missing role with a
 --     NOTICE instead of failing);
 --   * auth.user_id() exists (Neon's pg_session_jwt) and returns the Neon Auth user id as text;
---   * the Neon Auth tables are neon_auth."user" (+ "account" / "session" with ON DELETE CASCADE), used by
+--   * the Neon Auth tables are neon_auth."user" / "account" / "session" (ON DELETE CASCADE from "user"), used by
 --     export_my_data() / delete_my_account() through to_regclass() checks, so a different layout degrades to
 --     "app data only" rather than failing.
 
@@ -30,13 +33,14 @@ create table if not exists app.profiles (
   name_mode           text not null default 'pseudonym' check (name_mode in ('pseudonym', 'real')),
   real_name           text check (real_name is null or char_length(real_name) between 1 and 32),  -- only while chosen
   show_on_leaderboard boolean not null default true,                     -- default ON, under the pseudonym
-  hidden              boolean not null default false,                    -- moderation (owner only; players can't set it)
+  hidden              boolean not null default false,                    -- moderation (owner only; no function sets it)
   created_at          timestamptz not null default now(),
   updated_at          timestamptz not null default now(),
   check (name_mode = 'pseudonym' or real_name is not null),
-  -- public names: no control / zero-width / bidi characters, nothing that looks like an email address
-  check (pseudonym !~ '[[:cntrl:]@]' and pseudonym !~ '[\u200B-\u200F\u2028-\u202E\u2066-\u2069\uFEFF]'),
-  check (real_name is null or (real_name !~ '[[:cntrl:]@]' and real_name !~ '[\u200B-\u200F\u2028-\u202E\u2066-\u2069\uFEFF]'))
+  -- public names: no control / zero-width / bidi characters (U+200B-200F, 2028-202E, 2066-2069, FEFF), nothing that
+  -- looks like an email address
+  check (pseudonym !~ '[[:cntrl:]@]' and pseudonym !~ ('[' || chr(8203) || '-' || chr(8207) || chr(8232) || '-' || chr(8238) || chr(8294) || '-' || chr(8297) || chr(65279) || ']')),
+  check (real_name is null or (real_name !~ '[[:cntrl:]@]' and real_name !~ ('[' || chr(8203) || '-' || chr(8207) || chr(8232) || '-' || chr(8238) || chr(8294) || '-' || chr(8297) || chr(65279) || ']')))
 );
 
 create table if not exists app.saves (
@@ -60,9 +64,9 @@ create table if not exists app.leaderboard_entries (
 );
 create index if not exists leaderboard_entries_rank_idx on app.leaderboard_entries (xp desc, stars desc, updated_at);
 
--- --------------------------------------------------------------------------- row-level security
--- ENABLE (not FORCE): the Data API roles are always subject to RLS; the SECURITY DEFINER functions below run as the
--- owner and filter by auth.user_id() explicitly (and return public fields only).
+-- --------------------------------------------------------------------------- row-level security (defence in depth)
+-- ENABLE (not FORCE): the functions run as the owner and filter by auth.user_id() themselves; the policies bind any
+-- Data API role that might ever be granted a table privilege.
 alter table app.profiles            enable row level security;
 alter table app.saves               enable row level security;
 alter table app.leaderboard_entries enable row level security;
@@ -77,10 +81,37 @@ drop policy if exists own_entry on app.leaderboard_entries;
 create policy own_entry on app.leaderboard_entries for select to authenticated
   using (user_id = auth.user_id());
 
--- --------------------------------------------------------------------------- limits (keep in step with js/backend/backend.js LIMITS)
--- Max XP for one graded answer: (40 + 30 x 3) x streak 3 x overdrive 1.5 + 15 speed bonus = 600. Journey: 40 XP.
--- Answers can grow by at most 1 per second since the last submission, plus a burst of 500; an account's first
--- submission may carry up to 100,000 (an imported long-time save). All-time numbers never go down.
+-- --------------------------------------------------------------------------- old signatures (re-runs)
+drop function if exists app.submit_score(bigint, int, int, bigint, int);
+drop function if exists app.clamp_score(bigint, int, int, bigint, int, bigint, int, int, bigint, int, double precision);
+
+-- --------------------------------------------------------------------------- score (keep in step with js/backend/backend.js)
+-- The leaderboard numbers of a stored save: xp; stars = bestStars (0..3) summed over the 6 main worlds; worlds = main
+-- worlds with >= 1 star; answers = sum of every question's `seen`; journeys = journeys finished at least once.
+create or replace function app.derive_score(p_state jsonb)
+returns jsonb language sql immutable set search_path = app, pg_temp as $$
+  with s as (select case when jsonb_typeof(p_state) = 'object' then p_state else '{}'::jsonb end as st),
+  num as (select (select case when jsonb_typeof(st->'xp') = 'number' then greatest(floor((st->>'xp')::numeric), 0) else 0 end from s) as xp),
+  lv as (
+    select least(greatest(coalesce(case when jsonb_typeof(st->'levels'->w->'bestStars') = 'number' then floor((st->'levels'->w->>'bestStars')::numeric) end, 0), 0), 3) as b
+    from s, unnest(array['1', '2', '3', '4', '5', '6']) as w
+  ),
+  q as (
+    select coalesce(sum(case when jsonb_typeof(v->'seen') = 'number' then greatest(floor((v->>'seen')::numeric), 0) else 0 end), 0) as answers
+    from s, jsonb_each(case when jsonb_typeof(st->'questions') = 'object' then st->'questions' else '{}'::jsonb end) as e(k, v)
+  ),
+  j as (
+    select count(*) filter (where jsonb_typeof(v->'done') = 'number' and (v->>'done')::numeric > 0) as journeys
+    from s, jsonb_each(case when jsonb_typeof(st->'journeys') = 'object' then st->'journeys' else '{}'::jsonb end) as e(k, v)
+  )
+  select jsonb_build_object('xp', least((select xp from num), 1e12)::bigint, 'stars', (select coalesce(sum(b), 0) from lv)::int,
+    'worlds', (select count(*) from lv where b >= 1)::int, 'answers', least((select answers from q), 1e12)::bigint, 'journeys', (select journeys from j)::int)
+$$;
+
+-- Sanity clamps. Max XP for one graded answer: (40 + 30 x 3) x streak 3 x overdrive 1.5 + 15 speed bonus = 600;
+-- journey: 40 XP. Answers can grow by at most 1 per second plus a burst of 500 since the last entry, or since the
+-- account was created for the first one (no allowance for a big first claim: an imported long-time save counts in
+-- full after a while). All-time numbers never go down.
 create or replace function app.clamp_score(
   p_xp bigint, p_stars int, p_worlds int, p_answers bigint, p_journeys int,
   prev_xp bigint, prev_stars int, prev_worlds int, prev_answers bigint, prev_journeys int, elapsed_seconds double precision)
@@ -88,8 +119,7 @@ returns jsonb language sql immutable as $$
   with v as (
     select
       least(greatest(coalesce(p_answers, 0), 0),
-            case when prev_answers is null then 100000
-                 else prev_answers + floor(greatest(coalesce(elapsed_seconds, 0), 0))::bigint + 500 end) as answers,
+            coalesce(prev_answers, 0) + floor(greatest(coalesce(elapsed_seconds, 0), 0))::bigint + 500) as answers,
       least(greatest(coalesce(p_journeys, 0), 0), 100) as journeys,
       least(greatest(coalesce(p_stars, 0), 0), 18) as stars
   ), c as (
@@ -109,13 +139,16 @@ returns jsonb language sql immutable as $$
 $$;
 
 -- --------------------------------------------------------------------------- profile
+-- Returns the caller's profile without the moderation flag.
 create or replace function app.get_profile()
-returns setof app.profiles language sql stable security invoker as $$
-  select * from app.profiles where user_id = auth.user_id()
+returns table (pseudonym text, name_mode text, real_name text, show_on_leaderboard boolean, created_at timestamptz)
+language sql stable security definer set search_path = app, pg_temp as $$
+  select p.pseudonym, p.name_mode, p.real_name, p.show_on_leaderboard, p.created_at from app.profiles p where p.user_id = auth.user_id()
 $$;
 
 create or replace function app.save_profile(p_pseudonym text, p_name_mode text default 'pseudonym', p_real_name text default null, p_show boolean default true)
-returns setof app.profiles language plpgsql security invoker as $$
+returns table (pseudonym text, name_mode text, real_name text, show_on_leaderboard boolean, created_at timestamptz)
+language plpgsql security definer set search_path = app, pg_temp as $$
 declare uid text := auth.user_id(); mode text := case when p_name_mode = 'real' and nullif(btrim(p_real_name), '') is not null then 'real' else 'pseudonym' end;
 begin
   if uid is null then raise exception 'auth'; end if;
@@ -125,19 +158,20 @@ begin
     values (uid, btrim(p_pseudonym), mode, case when mode = 'real' then btrim(p_real_name) end, coalesce(p_show, true))
     on conflict (user_id) do update set pseudonym = excluded.pseudonym, name_mode = excluded.name_mode,
       real_name = excluded.real_name, show_on_leaderboard = excluded.show_on_leaderboard, updated_at = now()
-    returning p.*)
+    returning p.pseudonym, p.name_mode, p.real_name, p.show_on_leaderboard, p.created_at)
   select * from up;
 end $$;
 
 -- --------------------------------------------------------------------------- cloud save (compare-and-swap on rev)
 create or replace function app.load_game()
-returns table (state jsonb, rev bigint, schema_version int, updated_at timestamptz) language sql stable security invoker as $$
+returns table (state jsonb, rev bigint, schema_version int, updated_at timestamptz)
+language sql stable security definer set search_path = app, pg_temp as $$
   select s.state, s.rev, s.schema_version, s.updated_at from app.saves s where s.user_id = auth.user_id()
 $$;
 
 -- p_base_rev = the rev this device last saw (0 = no cloud save yet). Returns {ok, rev} or {conflict, rev, state, schema_version}.
 create or replace function app.save_game(p_state jsonb, p_base_rev bigint, p_schema int)
-returns jsonb language plpgsql security invoker as $$
+returns jsonb language plpgsql security definer set search_path = app, pg_temp as $$
 declare uid text := auth.user_id(); new_rev bigint; cur app.saves;
 begin
   if uid is null then raise exception 'auth'; end if;
@@ -158,21 +192,27 @@ begin
 end $$;
 
 -- --------------------------------------------------------------------------- leaderboard
--- Write path: clamps + rate limit (one submission per 30 s, 200 per UTC day). Raises 'rate_limited'.
-create or replace function app.submit_score(p_xp bigint, p_stars int, p_worlds int, p_answers bigint, p_journeys int)
+-- Write path: no arguments. Refreshes the caller's entry from their stored cloud save (derived, clamped), at most
+-- once per 30 s and 200 times per UTC day (raises 'rate_limited'; the game retries at the next boundary).
+create or replace function app.submit_score()
 returns jsonb language plpgsql security definer set search_path = app, pg_temp as $$
-declare uid text := auth.user_id(); prev app.leaderboard_entries; c jsonb; today date := (now() at time zone 'utc')::date;
+declare uid text := auth.user_id(); prev app.leaderboard_entries; prof app.profiles; st jsonb; d jsonb; c jsonb;
+  today date := (now() at time zone 'utc')::date; since timestamptz;
 begin
   if uid is null then raise exception 'auth'; end if;
-  if not exists (select 1 from app.profiles where user_id = uid) then raise exception 'no_profile'; end if;
+  select * into prof from app.profiles where user_id = uid;
+  if not found then raise exception 'no_profile'; end if;
+  select s.state into st from app.saves s where s.user_id = uid;
+  if st is null then raise exception 'no_save'; end if;
   select * into prev from app.leaderboard_entries where user_id = uid for update;
   if found then
     if now() - prev.updated_at < interval '30 seconds' then raise exception 'rate_limited'; end if;
     if prev.day = today and prev.submissions_today >= 200 then raise exception 'rate_limited'; end if;
   end if;
-  c := app.clamp_score(p_xp, p_stars, p_worlds, p_answers, p_journeys,
-         prev.xp, prev.stars, prev.worlds, prev.answers, prev.journeys,
-         case when prev.user_id is null then null else extract(epoch from now() - prev.updated_at) end);
+  since := coalesce(prev.updated_at, prof.created_at);
+  d := app.derive_score(st);
+  c := app.clamp_score((d->>'xp')::bigint, (d->>'stars')::int, (d->>'worlds')::int, (d->>'answers')::bigint, (d->>'journeys')::int,
+         prev.xp, prev.stars, prev.worlds, prev.answers, prev.journeys, extract(epoch from now() - since));
   insert into app.leaderboard_entries as e (user_id, xp, stars, worlds, answers, journeys, updated_at, day, submissions_today)
   values (uid, (c->>'xp')::bigint, (c->>'stars')::int, (c->>'worlds')::int, (c->>'answers')::bigint, (c->>'journeys')::int, now(), today, 1)
   on conflict (user_id) do update set xp = excluded.xp, stars = excluded.stars, worlds = excluded.worlds, answers = excluded.answers,
@@ -208,10 +248,13 @@ returns jsonb language sql stable security definer set search_path = app, pg_tem
 $$;
 
 -- --------------------------------------------------------------------------- your data
--- Everything stored for the caller: auth identity (if the neon_auth layout matches), profile, save, leaderboard entry.
+-- What this database holds for the caller: the Neon Auth user record (without the avatar URL), linked provider
+-- accounts (provider + date, no OAuth tokens), sessions (metadata only: never the session token), and the game rows
+-- (profile, cloud save, leaderboard entry). Not included: provider-side data at Google / GitHub, and Neon's
+-- point-in-time-restore history.
 create or replace function app.export_my_data()
 returns jsonb language plpgsql stable security definer set search_path = app, pg_temp as $$
-declare uid text := auth.user_id(); auth_user jsonb := null; auth_accounts jsonb := null;
+declare uid text := auth.user_id(); auth_user jsonb := null; auth_accounts jsonb := null; auth_sessions jsonb := null;
 begin
   if uid is null then raise exception 'auth'; end if;
   if to_regclass('neon_auth."user"') is not null then
@@ -220,8 +263,11 @@ begin
   if to_regclass('neon_auth."account"') is not null then
     execute 'select jsonb_agg(jsonb_build_object(''provider'', a."providerId", ''created_at'', a."createdAt")) from neon_auth."account" a where a."userId"::text = $1' into auth_accounts using uid;
   end if;
+  if to_regclass('neon_auth."session"') is not null then
+    execute 'select jsonb_agg(to_jsonb(s) - ''token'' - ''id'') from neon_auth."session" s where s."userId"::text = $1' into auth_sessions using uid;
+  end if;
   return jsonb_build_object(
-    'user_id', uid, 'auth_user', auth_user, 'auth_accounts', auth_accounts,
+    'user_id', uid, 'auth_user', auth_user, 'auth_accounts', auth_accounts, 'auth_sessions', auth_sessions,
     'profile', (select to_jsonb(p) from app.profiles p where p.user_id = uid),
     'save', (select to_jsonb(s) from app.saves s where s.user_id = uid),
     'leaderboard', (select to_jsonb(e) from app.leaderboard_entries e where e.user_id = uid));
@@ -243,7 +289,9 @@ begin
   return jsonb_build_object('deleted', true, 'profiles', n);
 end $$;
 
--- --------------------------------------------------------------------------- grants
+-- --------------------------------------------------------------------------- grants (minimal)
+-- Players: USAGE on the schema and EXECUTE on the functions they call. No table privileges (a re-run also revokes
+-- any that an older version of this file granted).
 revoke all on schema app from public;
 revoke all on all tables in schema app from public;
 revoke all on all functions in schema app from public;
@@ -256,18 +304,14 @@ begin
     end if;
     execute format('grant usage on schema app to %I', r);
     execute format('revoke all on all tables in schema app from %I', r);
+    execute format('revoke all on all sequences in schema app from %I', r);
     execute format('revoke all on all functions in schema app from %I', r);
     execute format('grant execute on function app.leaderboard(int) to %I', r);
   end loop;
   if exists (select 1 from pg_roles where rolname = 'authenticated') then
-    -- profiles: players may write the public-profile columns only (never `hidden`)
-    grant select, delete on app.profiles to authenticated;
-    grant insert (user_id, pseudonym, name_mode, real_name, show_on_leaderboard) on app.profiles to authenticated;
-    grant update (pseudonym, name_mode, real_name, show_on_leaderboard, updated_at) on app.profiles to authenticated;
-    grant select, insert, update, delete on app.saves to authenticated;
-    grant select on app.leaderboard_entries to authenticated;               -- own row only (RLS); writes via submit_score
     grant execute on function app.get_profile(), app.save_profile(text, text, text, boolean), app.load_game(),
-      app.save_game(jsonb, bigint, int), app.submit_score(bigint, int, int, bigint, int), app.export_my_data(),
-      app.delete_my_account() to authenticated;
+      app.save_game(jsonb, bigint, int), app.submit_score(), app.export_my_data(), app.delete_my_account() to authenticated;
   end if;
 end $$;
+-- new functions in schema app are not executable by default
+alter default privileges in schema app revoke execute on functions from public;

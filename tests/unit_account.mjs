@@ -102,8 +102,8 @@ test('public name: pseudonym by default; real name only when chosen and present;
 });
 
 // ------------------------------------------------------------------ merge
-function saveWith(ONA, fn) { const s = ONA.store._fresh(); s.created = 1000; fn(s); return s; }
-test('merge: idempotent, commutative (settings aside), never lowers a monotone value', () => {
+function saveWith(ONA, fn, device) { const s = ONA.store._fresh(); s.created = 1000; if (device) s.device = device; fn(s); return s; }
+test('merge: two independent devices ADD their counters; best-of fields keep the max; commutative + idempotent', () => {
   const { ONA } = boot();
   const S = ONA.store;
   const a = saveWith(ONA, (s) => {
@@ -112,7 +112,7 @@ test('merge: idempotent, commutative (settings aside), never lowers a monotone v
     s.questions.q1 = { seen: 3, correct: 2, wrong: 1, earned: 2, possible: 3, totalMs: 9000, last: 50, box: 2, due: 70 };
     s.journeys.dns = { done: 1, firstTs: 40, lastTs: 40, firstTry: false, hints: 0 };
     s.sessions = [{ id: 'a1', ts: 10, xp: 100 }, { id: 'a2', ts: 30, xp: 400 }]; s.ship = { tier: 1, repairs: 2 };
-  });
+  }, 'A');
   const b = saveWith(ONA, (s) => {
     s.xp = 300; s.bestStreak = 9; s.created = 1500; s.settings.musicVol = 0.9;
     s.levels[1] = { bestStars: 2, bestScore: 1200, bestAccuracy: 0.95, plays: 5 }; s.levels[3] = { bestStars: 2, bestScore: 300, bestAccuracy: 0.8, plays: 1 };
@@ -120,20 +120,21 @@ test('merge: idempotent, commutative (settings aside), never lowers a monotone v
     s.questions.q2 = { seen: 1, correct: 1, wrong: 0, earned: 1, possible: 1, totalMs: 1000, last: 20, box: 0, due: 0 };
     s.journeys.dns = { done: 2, firstTs: 60, lastTs: 90, firstTry: true, hints: 3 };
     s.sessions = [{ id: 'a1', ts: 10, xp: 100 }, { id: 'b1', ts: 20, xp: 50 }]; s.ship = { tier: 2, repairs: 1 };
-  });
+  }, 'B');
   const ab = S.merge(a, b), ba = S.merge(b, a);
-  assert.ok(S.sameProgress(ab, ba), 'commutative apart from settings');
+  assert.ok(S.sameProgress(ab, ba), 'commutative apart from settings / device');
   assert.equal(ab.settings.musicVol, 0.1, 'local settings win'); assert.equal(ba.settings.musicVol, 0.9);
   assert.ok(S.sameProgress(S.merge(ab, ab), ab), 'idempotent');
-  assert.ok(S.sameProgress(S.merge(a, a), S.normalize(a)), 'merge(a, a) = a');
-  assert.deepEqual([ab.xp, ab.bestStreak, ab.created], [500, 9, 1500]);
-  assert.deepEqual(plain(ab.levels[1]), { bestStars: 3, bestScore: 1200, bestAccuracy: 0.95, plays: 5 });
+  assert.ok(S.sameProgress(S.merge(ab, a), ab) && S.sameProgress(S.merge(ab, b), ab), 'merging an input again adds nothing');
+  assert.ok(S.sameProgress(S.merge(a, a), S.attribute(S.normalize(a), 'A')), 'merge(a, a) = a');
+  assert.deepEqual([ab.xp, ab.bestStreak, ab.created], [800, 9, 1500], 'xp added, streak max, created min');
+  assert.deepEqual(plain(ab.levels[1]), { bestStars: 3, bestScore: 1200, bestAccuracy: 0.95, plays: 7 }, 'bests max, plays added');
   assert.ok(ab.levels[2] && ab.levels[3], 'levels from both sides');
-  assert.deepEqual(plain(ab.questions.q1), { seen: 5, correct: 2, wrong: 4, earned: 2, possible: 5, totalMs: 9000, last: 80, box: 1, due: 80 }, 'counters max, Leitner from the newer attempt');
+  assert.deepEqual(plain(ab.questions.q1), { seen: 8, correct: 3, wrong: 5, earned: 3, possible: 8, totalMs: 13000, last: 80, box: 1, due: 80 }, 'counters added, Leitner from the newer attempt');
   assert.ok(ab.questions.q2);
-  assert.deepEqual(plain(ab.journeys.dns), { done: 2, firstTs: 40, lastTs: 90, firstTry: true, hints: 3 });
+  assert.deepEqual(plain(ab.journeys.dns), { done: 3, firstTs: 40, lastTs: 90, firstTry: true, hints: 3 });
   assert.deepEqual(plain(ab.sessions.map((s) => s.id)), ['a1', 'b1', 'a2'], 'sessions: union by (id, ts), in time order');
-  assert.deepEqual(plain(ab.ship), { tier: 2, repairs: 2 });
+  assert.deepEqual(plain(ab.ship), { tier: 2, repairs: 3 });
   // monotone: nothing in the merge is below either input
   for (const src of [a, b]) {
     assert.ok(ab.xp >= src.xp && ab.bestStreak >= src.bestStreak);
@@ -147,27 +148,82 @@ test('merge: random saves keep the properties (200 rounds), sessions capped at M
   const { ONA } = boot();
   const S = ONA.store, ids = someIds(ONA, 12);
   let seed = 7; const r = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
-  const rand = () => saveWith(ONA, (s) => {
+  const rand = (device) => saveWith(ONA, (s) => {
     s.xp = r(5000); s.bestStreak = r(30); s.created = 1 + r(100);
-    ids.forEach((id) => { if (r(2)) s.questions[id] = { seen: r(9), correct: r(5), wrong: r(5), earned: r(5), possible: r(9), totalMs: r(9e4), last: r(1000), box: r(6), due: r(1000) }; });
+    ids.forEach((id) => { if (r(2)) s.questions[id] = { seen: r(9), correct: r(5), wrong: r(5), earned: r(5) / 3, possible: r(9), totalMs: r(9e4), last: r(1000), box: r(6), due: r(1000) }; });
     [1, 2, 3, 4, 5, 6].forEach((l) => { if (r(2)) s.levels[l] = { bestStars: r(4), bestScore: r(3000), bestAccuracy: r(100) / 100, plays: r(9) }; });
     s.sessions = Array.from({ length: r(150) }, (_, i) => ({ id: 's' + r(400), ts: i * 10 + r(5), xp: r(500) }));
-  });
+  }, device);
   for (let i = 0; i < 200; i++) {
-    const a = rand(), b = rand(), m = S.merge(a, b);
-    assert.ok(S.sameProgress(m, S.merge(b, a)));
-    assert.ok(S.sameProgress(S.merge(m, a), m), 'absorbs its own inputs');
+    const a = rand('A'), b = rand('B'), m = S.merge(a, b);
+    assert.ok(S.sameProgress(m, S.merge(b, a)), 'commutative');
+    assert.ok(S.sameProgress(S.merge(m, a), m) && S.sameProgress(S.merge(m, b), m), 'absorbs its own inputs (no double counting)');
+    assert.ok(S.sameProgress(S.merge(S.merge(m, a), b), m), 'repeated merges are stable');
     assert.ok(m.sessions.length <= S.MAX_SESSIONS);
-    assert.ok(m.xp >= a.xp && m.xp >= b.xp);
+    assert.equal(m.xp, a.xp + b.xp, 'xp of two devices adds up');
+    for (const id of ids) {
+      const want = (a.questions[id] ? a.questions[id].seen : 0) + (b.questions[id] ? b.questions[id].seen : 0);
+      assert.equal(m.questions[id] ? m.questions[id].seen : 0, want, id + '.seen adds up');
+    }
   }
+});
+
+// The reviewer's case: 100 XP shared, A earns 50 and B earns 60 → 210 on both, however often they sync.
+test('merge: shared baseline, both devices earn XP / answers / plays / journeys / repairs: both contributions survive, idempotent', () => {
+  const { ONA } = boot();
+  const S = ONA.store, q = someIds(ONA, 2);
+  const base = S.attribute(saveWith(ONA, (s) => {
+    s.xp = 100; s.levels[1] = { bestStars: 1, bestScore: 100, bestAccuracy: 0.5, plays: 1 };
+    s.questions[q[0]] = { seen: 2, correct: 1, wrong: 1, earned: 1, possible: 2, totalMs: 4000, last: 10, box: 1, due: 10 };
+    s.journeys.dns = { done: 1, firstTs: 5, lastTs: 5, firstTry: false, hints: 1 }; s.ship.repairs = 1;
+  }), 'A');                                                // device A played the baseline and synced it
+  const A = JSON.parse(JSON.stringify(base)), B = JSON.parse(JSON.stringify(base));   // B adopted the cloud copy
+  B.device = 'B';
+  // A: +50 XP, q0 answered twice more (1 right), level 1 replayed, dns done again
+  A.xp += 50; Object.assign(A.questions[q[0]], { seen: 4, correct: 2, wrong: 2, earned: 2, possible: 4, totalMs: 7000, last: 20, box: 2, due: 50 });
+  A.levels[1].plays = 2; A.journeys.dns.done = 2; A.journeys.dns.lastTs = 20;
+  // B: +60 XP, q0 once more (wrong), q1 new, level 1 replayed with 3 stars, dns done again with a hint, a repair
+  B.xp += 60; Object.assign(B.questions[q[0]], { seen: 3, correct: 1, wrong: 2, earned: 1, possible: 3, totalMs: 6000, last: 30, box: 1, due: 30 });
+  B.questions[q[1]] = { seen: 1, correct: 1, wrong: 0, earned: 1, possible: 1, totalMs: 900, last: 31, box: 0, due: 0 };
+  B.levels[1] = { bestStars: 3, bestScore: 900, bestAccuracy: 1, plays: 2 }; B.journeys.dns.done = 2; B.journeys.dns.hints = 2; B.ship.repairs = 2;
+  const syncA = S.merge(A, B), syncB = S.merge(B, A);
+  for (const m of [syncA, syncB]) {
+    assert.equal(m.xp, 210, '100 + 50 + 60');
+    assert.deepEqual(plain(m.questions[q[0]]), { seen: 5, correct: 2, wrong: 3, earned: 2, possible: 5, totalMs: 9000, last: 30, box: 1, due: 30 }, 'answers: 2 + 2 + 1');
+    assert.equal(m.questions[q[1]].seen, 1);
+    assert.deepEqual([m.levels[1].plays, m.levels[1].bestStars, m.levels[1].bestScore], [3, 3, 900], 'plays 1 + 1 + 1, bests max');
+    assert.deepEqual([m.journeys.dns.done, m.journeys.dns.hints], [3, 2], 'journey runs 1 + 1 + 1, hints 1 + 0 + 1');
+    assert.equal(m.ship.repairs, 2, 'repairs 1 + 0 + 1');
+  }
+  assert.ok(S.sameProgress(syncA, syncB), 'both devices end up with the same progress');
+  // the same saves syncing again and again (both directions, through the cloud copy) never double count
+  let cloud = syncA, a2 = syncA, b2 = syncB;
+  for (let i = 0; i < 5; i++) { a2 = S.merge(a2, cloud); cloud = S.merge(cloud, a2); b2 = S.merge(b2, cloud); cloud = S.merge(cloud, b2); }
+  for (const m of [a2, b2, cloud]) { assert.equal(m.xp, 210); assert.equal(m.questions[q[0]].seen, 5); assert.equal(m.levels[1].plays, 3); assert.equal(m.journeys.dns.done, 3); }
+  // and new play after the merge keeps adding on top: A answers once more and earns 10
+  a2 = JSON.parse(JSON.stringify(a2)); a2.device = 'A'; a2.xp += 10; a2.questions[q[0]].seen += 1;
+  const after = S.merge(b2, a2);
+  assert.equal(after.xp, 220); assert.equal(after.questions[q[0]].seen, 6);
+});
+
+test('merge: a save without a ledger (guest or v1-imported) counts in full for its device, once', () => {
+  const { ONA } = boot();
+  const S = ONA.store;
+  const legacyA = saveWith(ONA, (s) => { s.xp = 700; s.levels[2] = { bestStars: 2, bestScore: 1, bestAccuracy: 1, plays: 4 }; }, 'A');
+  const cloudB = S.attribute(saveWith(ONA, (s) => { s.xp = 300; s.levels[2] = { bestStars: 1, bestScore: 1, bestAccuracy: 1, plays: 1 }; }), 'B');
+  const m = S.merge(legacyA, cloudB);
+  assert.deepEqual([m.xp, m.levels[2].plays], [1000, 5]);
+  assert.equal(S.merge(m, legacyA).xp, 1000, 'the legacy copy merged again adds nothing');
+  assert.deepEqual(plain(Object.keys(m.dev).sort()), ['A', 'B']);
 });
 
 test('merge: an old (pre-journeys, pre-ship) save merges cleanly; a newer client\'s unknown keys survive', () => {
   const { ONA } = boot();
   const old = { version: 1, created: 5, xp: 40, levels: {}, questions: { q: { seen: 1, correct: 1, wrong: 0, totalMs: 100, last: 3, box: 0, due: 0 } }, sessions: [] };
-  const mine = saveWith(ONA, (s) => { s.xp = 10; s.futureThing = { a: 1 }; });
+  const mine = saveWith(ONA, (s) => { s.xp = 10; s.futureThing = { a: 1 }; }, 'A');
+  old.device = 'B';
   const m = ONA.store.merge(mine, old);
-  assert.equal(m.xp, 40); assert.equal(m.questions.q.earned, 1); assert.deepEqual(plain(m.futureThing), { a: 1 });
+  assert.equal(m.xp, 50); assert.equal(m.questions.q.earned, 1); assert.deepEqual(plain(m.futureThing), { a: 1 });
   assert.throws(() => ONA.store.merge(mine, { version: 2 }), /v1 save/);
 });
 
@@ -273,21 +329,40 @@ test('mock adapter: score clamps, rate limit and daily cap (mirrors app.submit_s
   const ls = storage(), t = boot({ ls });
   const A = t.ONA.mockBackend.create({}, { storage: ls });
   let now = Date.UTC(2026, 11, 11, 9); A.now = () => now;
+  let rev = 0;
+  const save = async (xp, stars, answers, journeys) => {
+    const st = { version: 1, xp, levels: {}, questions: { q: { seen: answers } }, journeys: journeys ? { dns: { done: 1 } } : {} };
+    for (let l = 1; l <= 7; l++) st.levels[l] = { bestStars: stars };          // world 7 is not a main world: ignored
+    const r = await A.saveSave(st, rev); rev = r.rev;
+  };
   await A.signIn('github');
-  await assert.rejects(A.submitScore({ xp: 1 }), (e) => e.code === 'no_profile');
+  await assert.rejects(A.submitScore(), (e) => e.code === 'no_profile');
   await A.saveProfile({ pseudonym: 'Pilot Ion-3' });
-  const r1 = await A.submitScore({ xp: 1e9, stars: 99, worlds: 99, answers: 10, journeys: 1 });
+  await assert.rejects(A.submitScore(), (e) => e.code === 'no_save', 'the score comes from the stored save');
+  await save(1e9, 9, 10, 1);                                                  // a forged save
+  const r1 = await A.submitScore({ xp: 5, stars: 0 });                        // what the client says is ignored
   assert.equal(r1.clamped, true);
-  assert.deepEqual(plain(r1.score), { xp: 10 * 600 + 40, stars: 18, worlds: 6 }, 'xp <= answers x 600 + journeys x 40, stars <= 18, worlds <= 6');
-  assert.equal((await A.submitScore({ xp: 1, answers: 1 })).code, 'rate_limited', 'second submit inside 30 s');
-  now += 31e3;
-  const r2 = await A.submitScore({ xp: 100, stars: 1, worlds: 1, answers: 5, journeys: 0 });
-  assert.equal(r2.score.xp, 6040, 'all-time numbers never go down');
-  now += 60e3;
-  const r3 = await A.submitScore({ xp: 1e7, stars: 18, worlds: 6, answers: 1e6, journeys: 1 });
-  assert.ok(r3.score.xp <= (10 + 91 + 500) * 600 + 40, 'answers grow at most 1/s + burst: ' + r3.score.xp);
-  for (let i = 0; i < 300; i++) { now += 31e3; await A.submitScore({ xp: 1, answers: 1 }); }
+  assert.deepEqual(plain(r1.score), { xp: 10 * 600 + 40, stars: 18, worlds: 6 }, 'derived from the save, xp <= answers x 600 + journeys x 40, stars <= 18');
+  assert.equal((await A.submitScore()).code, 'rate_limited', 'second refresh inside 30 s');
+  now += 31e3; await save(100, 1, 5, 0);
+  assert.equal((await A.submitScore()).score.xp, 6040, 'all-time numbers never go down');
+  now += 60e3; await save(1e7, 3, 1e6, 1);
+  const r3 = await A.submitScore();
+  assert.equal(r3.score.xp, (10 + 60 + 500) * 600 + 40, 'answers grow at most 1/s + burst since the last entry (10 stored, +60 s)');
+  for (let i = 0; i < 300; i++) { now += 31e3; await A.submitScore(); }
   const db = A._db(); assert.ok(db.scores['mock-github-1'].count <= 200, 'daily cap');
+});
+
+test('mock adapter: no big first-submission allowance: a new account counts answers at 1/s since it was created', async () => {
+  const ls = storage(), t = boot({ ls });
+  const A = t.ONA.mockBackend.create({}, { storage: ls });
+  let now = Date.UTC(2026, 11, 11, 9); A.now = () => now;
+  await A.signIn('google'); await A.saveProfile({ pseudonym: 'Pilot Ion-4' });
+  const big = { version: 1, xp: 5e6, levels: {}, questions: { q: { seen: 100000 } }, journeys: {} };
+  await A.saveSave(big, 0);
+  assert.equal((await A.submitScore()).score.xp, 500 * 600, 'brand-new account: at most 500 answers count');
+  now += 3600e3;
+  assert.equal((await A.submitScore()).score.xp, (500 + 3600 + 500) * 600, 'an hour later: +1 answer per second');
 });
 
 test('mock adapter: leaderboard shows public fields only, ranks, hidden pilots, guests', async () => {
@@ -295,9 +370,12 @@ test('mock adapter: leaderboard shows public fields only, ranks, hidden pilots, 
   const A = t.ONA.mockBackend.create({}, { storage: ls });
   const guest = await A.leaderboard(50);
   assert.equal(guest.me, null); assert.ok(guest.rows.length >= 8);
+  let now = Date.now(); A.now = () => now;
   await A.signIn('google');
   await A.saveProfile({ pseudonym: 'Captain Nova Vega' });
-  await A.submitScore({ xp: 20000, stars: 14, worlds: 5, answers: 200, journeys: 2 });
+  const lv = {}; [3, 3, 3, 3, 2, 0].forEach((s, i) => { lv[i + 1] = { bestStars: s }; });
+  await A.saveSave({ version: 1, xp: 20000, levels: lv, questions: { q: { seen: 200 } }, journeys: { dns: { done: 1 }, tcp: { done: 2 } } }, 0);
+  await A.submitScore();
   const lb = await A.leaderboard(50);
   const me = lb.rows.find((r) => r.me);
   assert.equal(me.name, 'Captain Nova Vega'); assert.equal(me.rank, 4); assert.equal(lb.me.rank, 4);
@@ -316,7 +394,7 @@ test('mock adapter: leaderboard shows public fields only, ranks, hidden pilots, 
   for (let i = 0; i < 70; i++) { db.profiles['x' + i] = { pseudonym: 'Pilot Ion-' + i, showOnLeaderboard: true }; db.scores['x' + i] = { xp: i, stars: 0, worlds: 0, updatedAt: i }; }
   ls.setItem('bna.v2.mock.db', JSON.stringify(db));
   assert.equal((await A.leaderboard(50)).rows.length, 50);
-  const all = await A.exportData(); assert.equal(all.account.id, 'mock-google-1'); assert.ok(all.save === null && all.profile);
+  const all = await A.exportData(); assert.equal(all.account.id, 'mock-google-1'); assert.ok(all.save && all.profile && all.sessions.length === 1);
   await A.deleteAccount();
   assert.equal(A.session(), null);
   const after = A._db(); assert.ok(!after.users['mock-google-1'] && !after.profiles['mock-google-1'] && !after.scores['mock-google-1']);
@@ -348,7 +426,8 @@ test('neon adapter: only the configured hosts, Bearer JWT, schema `app`, CAS sav
   const save = await A.loadSave(); assert.equal(save.rev, 4); assert.equal(save.state.xp, 3);
   assert.deepEqual(plain(await A.saveSave({ version: 1 }, 4)), { ok: true, rev: 5 });
   assert.equal((await A.saveSave({ version: 1 }, 2, { keepalive: true })).conflict, true);
-  assert.equal((await A.submitScore({ xp: 1 })).code, 'rate_limited');
+  assert.equal((await A.submitScore()).code, 'rate_limited');
+  assert.deepEqual(plain(calls.find((c) => c.url.endsWith('/rpc/submit_score')).body), {}, 'no score is claimed by the client');
   const lb = await A.leaderboard(); assert.equal(lb.rows[0].name, 'Captain Nova Vega'); assert.equal(lb.rows[0].me, true);
   for (const c of calls) {
     assert.ok(c.url.startsWith('https://ep-test.neonauth.example/neondb/auth/') || c.url.startsWith('https://ep-test.apirest.example/neondb/rest/v1/rpc/'), c.url);
@@ -364,6 +443,30 @@ test('neon adapter: only the configured hosts, Bearer JWT, schema `app`, CAS sav
   assert.equal(rpcs.find((c) => c.url.endsWith('save_game') && c.keepalive).body.p_base_rev, 2);
   const src = readFileSync(join(root, 'js/backend/neon.js'), 'utf8') + readFileSync(join(root, 'js/backend-config.js'), 'utf8');
   assert.ok(!/postgres(ql)?:\/\/|npg_|apikey|client_secret|password\s*[:=]/i.test(src), 'no connection strings / keys / secrets in the frontend');
+});
+
+test('neon adapter: a bearer token is kept from set-auth-token and dropped on any 401; the JWT is never stored', async () => {
+  const cfg = { neonAuthUrl: 'https://a.example/auth', dataApiUrl: 'https://b.example/rest/v1' };
+  const jwt = 'h.' + Buffer.from(JSON.stringify({ sub: 'u1', exp: Math.floor(Date.now() / 1000) + 900 })).toString('base64url') + '.s';
+  let mode = 'ok';
+  const res = (status, body, headers = {}) => Promise.resolve({ status, ok: status < 300, headers: { get: (k) => headers[k.toLowerCase()] || null }, text: () => Promise.resolve(body == null ? '' : JSON.stringify(body)) });
+  const seen = [];
+  const fake = (url, opts) => {
+    seen.push(opts.headers.Authorization || null);
+    if (mode === 'expired') return res(401, null);
+    if (url.endsWith('/get-session')) return res(200, { user: { id: 'u1', name: 'Ada' } }, { 'set-auth-token': 'sess-abc', 'set-auth-jwt': jwt });
+    return res(404, null);
+  };
+  const ls = storage();
+  const t = boot({ ls, config: cfg, fetch: fake });
+  const A = t.ONA.backend.pick(cfg, '').adapter;
+  assert.equal((await A.init()).user.id, 'u1');
+  assert.equal(ls.mem.get('bna.v2.auth.bearer'), 'sess-abc', 'bearer session token kept (session survives reloads)');
+  assert.ok(![...ls.mem.values()].some((v) => v.includes(jwt)), 'the Data API JWT is memory-only');
+  mode = 'expired';
+  assert.equal(await A.init(), null);
+  assert.equal(seen.at(-1), 'Bearer sess-abc');
+  assert.ok(!ls.mem.has('bna.v2.auth.bearer'), 'a 401 removes the stored bearer token at once');
 });
 
 // ------------------------------------------------------------------ account sync (mock backend, two devices)
@@ -387,6 +490,10 @@ test('account: sign-in uploads local progress when the cloud is empty; pseudonym
   const db = a.ONA.account.adapter()._db();
   assert.equal(db.saves['mock-google-1'].state.xp, xp);
   assert.equal(db.scores['mock-google-1'].xp, xp, 'score submitted under the pseudonym');
+  // migration: the guest save had no ledger; the upload attributes all of it to this device, once
+  const dev = db.saves['mock-google-1'].state.dev, me = a.ONA.account.deviceId();
+  assert.deepEqual(plain(Object.keys(dev)), [me]); assert.equal(dev[me].xp, xp);
+  assert.equal(Object.keys(dev[me].q).length, 5);
   // nothing on the device (outside the fake server's own table) holds the email
   for (const [k, v] of a.ls.mem) assert.ok(!/example\.com/.test(v), 'email stored on the device in ' + k);
   assert.ok(!JSON.stringify(st).includes('example.com'));
@@ -398,19 +505,131 @@ test('account: second device merges per entity, so neither device loses progress
   play(a.ONA, someIds(a.ONA, 4, 0)); a.ONA.store.levelRec(1).bestStars = 3; a.ONA.store.save();
   await a.ONA.account.signIn('google');
   const b = await device(shared);
-  play(b.ONA, someIds(b.ONA, 4, 20)); b.ONA.store.levelRec(2).bestStars = 2; b.ONA.store.state.xp = 50; b.ONA.store.save();
-  await b.ONA.account.signIn('google');
+  play(b.ONA, someIds(b.ONA, 4, 20)); b.ONA.store.levelRec(2).bestStars = 2; b.ONA.store.save();
+  await b.ONA.account.signIn('google');                  // guest progress no account owned: merged in, as before
   const qb = Object.keys(b.ONA.store.state.questions).sort();
   assert.deepEqual(plain(qb), plain([...someIds(a.ONA, 4, 0), ...someIds(a.ONA, 4, 20)].sort()), 'device B now has both devices\' questions');
   assert.deepEqual([b.ONA.store.levelRec(1).bestStars, b.ONA.store.levelRec(2).bestStars], [3, 2]);
-  assert.equal(b.ONA.store.state.xp, 400, 'xp = max, never added twice');
+  assert.equal(b.ONA.store.state.xp, 800, 'xp of both devices added');
   assert.ok(b.ls.mem.has('bna.v2.progress.backup'), 'the pre-merge local copy is backed up');
   // A plays on; at its next boundary it picks up B's progress too
   play(a.ONA, someIds(a.ONA, 1, 40));
   await a.ONA.account.boundary('run-end');
   assert.equal(a.ONA.store.levelRec(2).bestStars, 2);
   assert.equal(Object.keys(a.ONA.store.state.questions).length, 9);
+  assert.equal(a.ONA.store.state.xp, 900);
   assert.equal(a.ONA.account.adapter()._db().saves['mock-google-1'].rev, 3);
+  await b.ONA.account.sync();
+  assert.equal(b.ONA.store.state.xp, 900, 'and B catches up to the same total');
+});
+
+test('account: shared baseline, both devices earn on the same question / level / journey: both survive every sync, no double counting', async () => {
+  const shared = new Map();
+  const a = await device(shared), S = a.ONA.store, q = someIds(a.ONA, 1)[0];
+  play(a.ONA, [q]); S.levelRec(1).plays = 1; S.completeJourney('dns', true);           // baseline: 100 + 40 XP
+  await a.ONA.account.signIn('google');
+  const b = await device(shared);
+  await b.ONA.account.signIn('google');                                                  // B adopts the baseline
+  assert.equal(b.ONA.store.state.xp, 140);
+  const both = (t, xp) => { play(t.ONA, [q]); t.ONA.store.state.xp += xp; t.ONA.store.levelRec(1).plays++; t.ONA.store.completeJourney('dns', false); t.ONA.store.save(); };
+  both(a, 50); both(b, 60);                                                              // both play offline from 140
+  await a.ONA.account.boundary('run-end'); await b.ONA.account.boundary('run-end'); await a.ONA.account.sync();
+  const want = { xp: 140 + (100 + 50) + (100 + 60), seen: 3, plays: 3, done: 3 };
+  for (const t of [a, b]) {
+    const s = t.ONA.store.state;
+    assert.deepEqual({ xp: s.xp, seen: s.questions[q].seen, plays: s.levels[1].plays, done: s.journeys.dns.done }, want, 'both contributions survive');
+  }
+  for (let i = 0; i < 4; i++) { await a.ONA.account.sync(); await b.ONA.account.sync(); }
+  const cloud = a.ONA.account.adapter()._db().saves['mock-google-1'].state;
+  for (const s of [a.ONA.store.state, b.ONA.store.state, cloud]) {
+    assert.deepEqual({ xp: s.xp, seen: s.questions[q].seen, plays: s.levels[1].plays, done: s.journeys.dns.done }, want, 'repeated syncs are idempotent');
+  }
+});
+
+test('account: same device, second account WITH a cloud save: A\'s local save is backed up, B\'s cloud save adopted, nothing mixed', async () => {
+  const shared = new Map();
+  const other = await device(shared);                                    // B (GitHub) has a cloud save from elsewhere
+  play(other.ONA, someIds(other.ONA, 2, 30)); await other.ONA.account.signIn('github');
+  const bXp = other.ONA.store.state.xp, bQs = plain(Object.keys(other.ONA.store.state.questions).sort());
+  const d = await device(shared), A = d.ONA.account;
+  play(d.ONA, someIds(d.ONA, 5, 0)); await A.signIn('google');              // A (Google) on this device
+  const aXp = d.ONA.store.state.xp;
+  assert.equal(A.owner(), 'mock-google-1');
+  await A.signOut();                                                       // keep this device's progress
+  assert.equal(d.ONA.store.state.xp, aXp); assert.equal(A.owner(), 'mock-google-1', 'the owner survives sign-out');
+  play(d.ONA, someIds(d.ONA, 1, 60));                                      // some guest play after sign-out
+  const before = plain(d.ONA.store.state);
+  await A.signIn('github');
+  const s = d.ONA.store.state, db = A.adapter()._db();
+  assert.equal(s.xp, bXp, 'this device now shows B\'s cloud save');
+  assert.deepEqual(plain(Object.keys(s.questions).sort()), bQs, 'none of A\'s answers mixed in');
+  assert.equal(db.saves['mock-github-1'].state.xp, bXp, 'B\'s cloud save untouched by A\'s progress');
+  assert.equal(db.saves['mock-google-1'].state.xp, aXp, 'A\'s cloud save untouched');
+  const bk = JSON.parse(d.ls.mem.get('bna.v2.progress.backup'));
+  assert.equal(bk.owner, 'mock-google-1'); assert.equal(bk.state.xp, before.xp, 'A\'s local save (with the guest play) is in the backup');
+  assert.equal(A.owner(), 'mock-github-1');
+  // and back to A: B's progress is not merged into A either
+  await A.signOut(); await A.signIn('google');
+  assert.equal(d.ONA.store.state.xp, aXp); assert.equal(A.adapter()._db().saves['mock-github-1'].state.xp, bXp);
+});
+
+test('account: same device, second account with an EMPTY cloud: B starts fresh, A\'s progress is not uploaded as B\'s', async () => {
+  const shared = new Map();
+  const d = await device(shared), A = d.ONA.account;
+  play(d.ONA, someIds(d.ONA, 4)); await A.signIn('google');
+  const aXp = d.ONA.store.state.xp;
+  d.ONA.store.setting('musicVol', 0.25);
+  await A.signOut();
+  await A.signIn('github');
+  const db = A.adapter()._db();
+  assert.equal(d.ONA.store.state.xp, 0, 'B starts fresh on this device');
+  assert.equal(Object.keys(d.ONA.store.state.questions).length, 0);
+  assert.equal(d.ONA.store.state.settings.musicVol, 0.25, 'device settings kept');
+  assert.equal(db.saves['mock-github-1'].state.xp, 0, 'B\'s new cloud save is empty, not A\'s progress');
+  assert.ok(!db.scores['mock-github-1'] || db.scores['mock-github-1'].xp === 0);
+  assert.equal(JSON.parse(d.ls.mem.get('bna.v2.progress.backup')).state.xp, aXp, 'A\'s progress kept in the local backup');
+  // deleting an account doesn't release its save to the next account either
+  play(d.ONA, someIds(d.ONA, 2, 50)); await A.boundary('run-end');
+  const gh = d.ONA.store.state.xp;
+  await A.deleteAccount();
+  assert.equal(A.owner(), 'mock-github-1', 'the owner survives deletion');
+  await A.signIn('google');
+  assert.equal(d.ONA.store.state.xp, aXp, 'A gets A\'s cloud save back, not the deleted account\'s progress');
+  assert.ok(gh > 0);
+});
+
+test('account: a failed leaderboard refresh is retried at the next boundary even with nothing new to save', async () => {
+  const shared = new Map();
+  const a = await device(shared), A = a.ONA.account, ad = A.adapter();
+  let now = Date.now(); ad.now = () => now;
+  await A.signIn('google');
+  play(a.ONA, someIds(a.ONA, 3));
+  const real = ad.submitScore; let fail = true, calls = 0;
+  ad.submitScore = (...x) => { calls++; if (fail) return Promise.reject(Object.assign(new Error('offline'), { code: 'network' })); return real(...x); };
+  now += 31e3;
+  const st = await A.boundary('run-end');
+  assert.equal(st.dirty, false, 'the save itself synced'); assert.equal(st.scorePending, true, 'the score refresh is still pending');
+  fail = false; now += 31e3;
+  const st2 = await A.boundary('online');
+  assert.equal(st2.scorePending, false); assert.equal(calls, 2);
+  assert.equal(ad._db().scores['mock-google-1'].xp, a.ONA.store.state.xp, 'the board caught up');
+  assert.equal((await A.boundary('online')).scorePending, false); assert.equal(calls, 2, 'nothing pending: no extra request');
+});
+
+test('account: a change made while a sync is in flight stays dirty (generation counter)', async () => {
+  const shared = new Map();
+  const a = await device(shared), A = a.ONA.account, ad = A.adapter();
+  await A.signIn('google');
+  const W = ad.saveSave;
+  let midflight = true;
+  ad.saveSave = (...x) => { const p = W(...x); if (midflight) { midflight = false; play(a.ONA, someIds(a.ONA, 1, 70)); } return p; };
+  play(a.ONA, someIds(a.ONA, 2));
+  const st = await A.boundary('run-end');
+  assert.equal(st.dirty, true, 'the answer given during the upload is not marked as synced');
+  const cloudXp = () => ad._db().saves['mock-google-1'].state.xp;
+  assert.ok(cloudXp() < a.ONA.store.state.xp);
+  const st2 = await A.boundary('run-end');
+  assert.equal(st2.dirty, false); assert.equal(cloudXp(), a.ONA.store.state.xp, 'the next boundary uploads it');
 });
 
 test('account: answers only mark the save stale; syncing waits for a boundary; settings never sync', async () => {
