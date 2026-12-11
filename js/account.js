@@ -128,7 +128,7 @@
     var replaced = function (s) { backup(st.state, owner()); st.replace(s); S.localChanges++; };
     var write = function (rev, tries) {
       gen = meta.gen || 0;                                      // the local change this upload carries
-      st.attribute(st.state, me);
+      st.claim(st.state, me);                                   // a pre-ledger save becomes the baseline first
       return S.adapter.saveSave(st.state, rev).then(function (r) {
         if (r.ok) { wrote = true; return r.rev; }
         if (r.conflict && tries > 0) {                          // another device wrote in between: merge again
@@ -152,11 +152,14 @@
       }
       setOwner(uid);                                            // guest progress (or already ours) now belongs to uid
       gen = meta.gen || 0;
-      st.attribute(st.state, me);
+      // Credit this device only with changes since its ledgered save last merged. A pre-ledger local save (guest,
+      // v1 import) is NOT credited here: store.merge reconciles it with the cloud copy as one shared baseline.
+      if (st.hasLedger(st.state)) st.attribute(st.state, me);
       if (!cloud) return write(0, 2);
       var merged = st.merge(st.state, cloud.state);
       if (!st.sameProgress(merged, st.state)) replaced(merged);
-      if (st.sameProgress(st.state, cloud.state)) return cloud.rev;
+      // a pre-ledger cloud copy is always written back once, migrated (same totals, with its baseline ledger)
+      if (st.hasLedger(cloud.state) && st.sameProgress(st.state, cloud.state)) return cloud.rev;
       return write(cloud.rev, 2);
     }).then(function (rev) {
       meta.rev = rev; meta.syncedGen = gen; meta.lastSyncAt = now();
@@ -195,8 +198,9 @@
     }
     if (reason === 'hide') {
       // page going away: one compare-and-swap write with keepalive (no read first). A conflict is merged on the
-      // next load; nothing is lost because the local save stays as it is. Only for a save this account owns.
-      if (S.busy || owner() !== S.user.id) return S.busy || Promise.resolve(state());
+      // next load; nothing is lost because the local save stays as it is. Only for a save this account owns that
+      // has been through a full sync (has a ledger): a pre-ledger save must be reconciled by a merge first.
+      if (S.busy || owner() !== S.user.id || !store().hasLedger(store().state)) return S.busy || Promise.resolve(state());
       var g = meta.gen || 0;
       store().attribute(store().state, deviceId());
       return S.adapter.saveSave(store().state, meta.rev || 0, { keepalive: true }).then(function (r) {

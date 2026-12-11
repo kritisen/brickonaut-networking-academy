@@ -23,7 +23,8 @@
   //   * the Data API JWT lives in memory only (never in storage), is refetched 60 s before it expires, and is
   //     dropped on any 401/403;
   //   * a bearer SESSION token is stored in localStorage only if Neon Auth hands one out instead of a cookie (VERIFY),
-  //     because the session must survive reloads; it is removed on sign-out, on account deletion and on any 401.
+  //     because the session must survive reloads; it is removed on sign-out, on account deletion and on any 401
+  //     from either Neon Auth or the Data API (a Data API 403 only drops the JWT).
   //   Anything stored in localStorage is readable by script on this origin, so an XSS bug = session theft: the game
   //   loads no third-party script while analytics is off, escapes every player-supplied name, and never puts a
   //   name into innerHTML unescaped.
@@ -95,7 +96,11 @@
         return fetchFn(api + '/rpc/' + fn, { method: 'POST', headers: headers, body: JSON.stringify(args || {}), mode: 'cors', credentials: 'omit', keepalive: !!o.keepalive })
           .catch(function (e) { throw B.err('network', e && e.message); })
           .then(function (r) {
-            if (r.status === 401 || r.status === 403) { jwt = null; throw B.err('auth', 'Not allowed (' + r.status + ')'); }
+            // 401 = the token/session is no longer valid: forget both the JWT and the stored bearer, so the player
+            // is cleanly signed out instead of retrying with a dead session. 403 = this call isn't allowed (e.g. a
+            // guest on a signed-in function): the session itself may be fine, so only the JWT is dropped.
+            if (r.status === 401) { jwt = null; jwtExp = 0; setBearer(null); throw B.err('auth', 'Not signed in (401)'); }
+            if (r.status === 403) { jwt = null; jwtExp = 0; throw B.err('auth', 'Not allowed (403)'); }
             return r.text().then(function (s) {
               var body = null; try { body = s ? JSON.parse(s) : null; } catch (e) { body = null; }
               if (!r.ok) {

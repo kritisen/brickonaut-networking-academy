@@ -126,7 +126,7 @@
   // questions: box / due / last from the newer attempt. journeys: firstTs min (non-zero), lastTs max, firstTry OR.
   // sessions: union by (id, ts) (immutable run ids), oldest dropped past MAX_SESSIONS. created: min.
   // settings: the LOCAL copy (`a`): volume, motion, ... stay per device.
-  // A save without a ledger (a guest or v1-imported save) is attributed as a whole to its writer.
+  // A save without a ledger (guest, v1-imported, pre-ledger) is never credited to a device: see BASELINE below.
   // merge(a, a) equals a, and merge(a, b) equals merge(b, a) apart from `settings` / `device`.
   function clone(x) { return JSON.parse(JSON.stringify(x)); }
   function num(v) { return typeof v === 'number' && isFinite(v) ? v : 0; }
@@ -191,9 +191,53 @@
     });
     return out;
   }
+  // ---- pre-ledger saves (a guest or v1-imported save, or one written before the ledger existed)
+  // Their cumulative totals can't be split by device, and two such copies may well hold the SAME progress (a copy of
+  // a copy), so they are never added up. Instead they are reconciled ONCE into a single shared `baseline` ledger
+  // entry with the old max / union rule, and only changes made after that get attributed to a device.
+  var BASELINE = 'baseline';
+  function hasLedger(s) { return !!s && !!s.dev && typeof s.dev === 'object' && !Array.isArray(s.dev); }
+  function isEmptyEntry(e) { return !e.xp && !e.repairs && !Object.keys(e.q).length && !Object.keys(e.lv).length && !Object.keys(e.j).length; }
+  // The save's cumulative totals, shaped like a ledger entry.
+  function totalsOf(s) {
+    var e = { xp: pos(s.xp), repairs: pos(s.ship && s.ship.repairs), q: {}, lv: {}, j: {} };
+    Object.keys(obj(s.questions)).forEach(function (q) { var r = s.questions[q], v = QC.map(function (k) { return pos(r && r[k]); }); if (v.some(function (x) { return x > 0; })) e.q[q] = v; });
+    Object.keys(obj(s.levels)).forEach(function (l) { var p = pos(s.levels[l] && s.levels[l].plays); if (p) e.lv[l] = p; });
+    Object.keys(obj(s.journeys)).forEach(function (j) { var r = s.journeys[j], v = [pos(r && r.done), pos(r && r.hints)]; if (v[0] || v[1]) e.j[j] = v; });
+    return e;
+  }
+  function combine(x, y, f) {                    // counter-wise f(x, y) over two entries
+    var e = { xp: f(x.xp, y.xp), repairs: f(x.repairs, y.repairs), q: {}, lv: {}, j: {} };
+    keysOf(x.q, y.q).forEach(function (q) { var v = QC.map(function (_, i) { return f(x.q[q] ? x.q[q][i] : 0, y.q[q] ? y.q[q][i] : 0); }); if (v.some(function (n) { return n > 0; })) e.q[q] = v; });
+    keysOf(x.lv, y.lv).forEach(function (l) { var p = f(x.lv[l] || 0, y.lv[l] || 0); if (p > 0) e.lv[l] = p; });
+    keysOf(x.j, y.j).forEach(function (j) { var v = [0, 1].map(function (i) { return f(x.j[j] ? x.j[j][i] : 0, y.j[j] ? y.j[j][i] : 0); }); if (v[0] > 0 || v[1] > 0) e.j[j] = v; });
+    return e;
+  }
+  var EMPTY = { xp: 0, repairs: 0, q: {}, lv: {}, j: {} };
+  // A ledger that also covers totals `t`: whatever t holds beyond the ledger's sum goes into the baseline entry.
+  function withBaseline(dev, t) {
+    var d = clone(dev), extra = combine(t, ledgerSum(d, null), function (x, y) { return pos(x - y); });
+    if (!isEmptyEntry(extra)) d[BASELINE] = combine(d[BASELINE] || EMPTY, extra, function (x, y) { return r9(x + y); });
+    return d;
+  }
+  // Give a pre-ledger save a ledger: all of its totals become the baseline (no device is credited with them).
+  function adoptLedger(s) {
+    if (hasLedger(s)) return s;
+    var t = totalsOf(s);
+    s.dev = {}; if (!isEmptyEntry(t)) s.dev[BASELINE] = t;
+    return s;
+  }
   function merge(local, remote) {
     var a = normalize(clone(local)), b = normalize(clone(remote));
-    attribute(a); attribute(b);                // each save's unexplained totals belong to the device that wrote it
+    var la = hasLedger(a), lb = hasLedger(b);
+    if (la) attribute(a);                      // a ledgered save's unexplained totals belong to the device that wrote it
+    if (lb) attribute(b);
+    if (!la && !lb) {                           // two pre-ledger copies: ONE shared baseline = the old max / union
+      var base = combine(totalsOf(a), totalsOf(b), Math.max);
+      a.dev = {}; if (!isEmptyEntry(base)) a.dev[BASELINE] = base;
+      b.dev = clone(a.dev);
+    } else if (!la) a.dev = withBaseline(b.dev, totalsOf(a));
+    else if (!lb) b.dev = withBaseline(a.dev, totalsOf(b));
     var out = {};
     // unknown top-level keys (a newer client's additions) survive: remote first, local wins
     Object.keys(b).concat(Object.keys(a)).forEach(function (k) { out[k] = (k in a ? a : b)[k]; });
@@ -255,7 +299,7 @@
   // Same progress, ignoring per-device settings and which device wrote it? (ledgers compared after attribution)
   function sameProgress(a, b) {
     var x = clone(a), y = clone(b);
-    if (x.dev || y.dev) { attribute(x); attribute(y); }
+    if (x.dev || y.dev) { attribute(adoptLedger(x)); attribute(adoptLedger(y)); }
     delete x.settings; delete y.settings; delete x.device; delete y.device;
     return stable(x) === stable(y);
   }
@@ -321,7 +365,10 @@
 
   var store = (ONA.store = { state: null, BOX_HOURS: BOX_HOURS, DEFAULT_SETTINGS: DEFAULT_SETTINGS, JOURNEY_XP: JOURNEY_XP, JOURNEY_SPEEDS: JOURNEY_SPEEDS, _migrate: migrate, _migrateSettings: migrateSettings, _migrateShip: migrateShip, _fresh: fresh,
     KEY: KEY, V1_KEY: V1_KEY, IMPORT_MARK: IMPORT_MARK, VERSION: VERSION, MAX_SESSIONS: MAX_SESSIONS, importedV1: false,
-    merge: merge, sameProgress: sameProgress, attribute: function (s, id) { return attribute(s, id); }, ledgerSum: function (s) { return ledgerSum(cleanLedger(s && s.dev), null); }, hasProgress: hasProgress, summary: summary, normalize: function (s) { return normalize(clone(s)); },
+    merge: merge, sameProgress: sameProgress, attribute: function (s, id) { return attribute(s, id); }, hasLedger: hasLedger, adoptLedger: adoptLedger, BASELINE: BASELINE,
+    // the safe way for a device to take credit: a pre-ledger save first becomes the shared baseline, then only
+    // changes beyond it are attributed to `id`
+    claim: function (s, id) { return attribute(adoptLedger(s), id); }, ledgerSum: function (s) { return ledgerSum(cleanLedger(s && s.dev), null); }, hasProgress: hasProgress, summary: summary, normalize: function (s) { return normalize(clone(s)); },
     onSave: null });
   store.now = function () { return Date.now(); };   // overridable in tests
 

@@ -102,7 +102,9 @@ test('public name: pseudonym by default; real name only when chosen and present;
 });
 
 // ------------------------------------------------------------------ merge
-function saveWith(ONA, fn, device) { const s = ONA.store._fresh(); s.created = 1000; if (device) s.device = device; fn(s); return s; }
+// saveWith(ONA, fn, 'A') = a ledgered save whose progress device A earned; without a device = a pre-ledger save.
+function saveWith(ONA, fn, device) { const s = ONA.store._fresh(); s.created = 1000; fn(s); return device ? ONA.store.attribute(s, device) : s; }
+const legacy = (ONA, fn) => saveWith(ONA, fn);
 test('merge: two independent devices ADD their counters; best-of fields keep the max; commutative + idempotent', () => {
   const { ONA } = boot();
   const S = ONA.store;
@@ -206,24 +208,72 @@ test('merge: shared baseline, both devices earn XP / answers / plays / journeys 
   assert.equal(after.xp, 220); assert.equal(after.questions[q[0]].seen, 6);
 });
 
-test('merge: a save without a ledger (guest or v1-imported) counts in full for its device, once', () => {
+// ---- pre-ledger saves: reconciled ONCE as a shared baseline (old max / union), never added up
+const progressOf = (s) => ({ xp: s.xp, seen: Object.fromEntries(Object.keys(s.questions).sort().map((k) => [k, s.questions[k].seen])),
+  plays: Object.fromEntries(Object.keys(s.levels).sort().map((k) => [k, s.levels[k].plays])), done: Object.fromEntries(Object.keys(s.journeys).sort().map((k) => [k, s.journeys[k].done])), repairs: s.ship.repairs });
+const legacyBase = (ONA, q) => legacy(ONA, (s) => {
+  s.xp = 100; s.levels[1] = { bestStars: 1, bestScore: 100, bestAccuracy: 0.5, plays: 2 }; s.ship.repairs = 1;
+  s.questions[q] = { seen: 3, correct: 2, wrong: 1, earned: 2, possible: 3, totalMs: 6000, last: 10, box: 1, due: 10 };
+  s.journeys.dns = { done: 1, firstTs: 5, lastTs: 5, firstTry: true, hints: 0 };
+});
+test('legacy (1): identical ledgerless local + cloud copies are unchanged by the migration (no 100 + 100 = 200)', () => {
   const { ONA } = boot();
-  const S = ONA.store;
-  const legacyA = saveWith(ONA, (s) => { s.xp = 700; s.levels[2] = { bestStars: 2, bestScore: 1, bestAccuracy: 1, plays: 4 }; }, 'A');
-  const cloudB = S.attribute(saveWith(ONA, (s) => { s.xp = 300; s.levels[2] = { bestStars: 1, bestScore: 1, bestAccuracy: 1, plays: 1 }; }), 'B');
-  const m = S.merge(legacyA, cloudB);
-  assert.deepEqual([m.xp, m.levels[2].plays], [1000, 5]);
-  assert.equal(S.merge(m, legacyA).xp, 1000, 'the legacy copy merged again adds nothing');
-  assert.deepEqual(plain(Object.keys(m.dev).sort()), ['A', 'B']);
+  const S = ONA.store, q = someIds(ONA, 1)[0];
+  const local = legacyBase(ONA, q), cloud = JSON.parse(JSON.stringify(local));
+  local.device = 'A';                                    // even if the local copy names this device, it isn't credited
+  const m = S.merge(local, cloud);
+  assert.deepEqual(plain(progressOf(m)), plain(progressOf(local)), 'same totals as before the migration');
+  assert.deepEqual(plain(Object.keys(m.dev)), ['baseline'], 'one shared baseline entry, no device credited');
+  assert.equal(S.merge(cloud, local).xp, 100, 'either direction');
 });
 
-test('merge: an old (pre-journeys, pre-ship) save merges cleanly; a newer client\'s unknown keys survive', () => {
+test('legacy (2): ledgerless copies that diverged from a shared baseline don\'t double-count it (old max / union)', () => {
+  const { ONA } = boot();
+  const S = ONA.store, [q, q2] = someIds(ONA, 2);
+  const a = legacyBase(ONA, q), b = JSON.parse(JSON.stringify(a));
+  a.xp = 150; a.questions[q].seen = 5; a.levels[1].plays = 3;                       // 100 → 150 on one copy
+  b.xp = 160; b.questions[q].seen = 4; b.journeys.dns.done = 2;                     // 100 → 160 on the other
+  b.questions[q2] = { seen: 1, correct: 1, wrong: 0, earned: 1, possible: 1, totalMs: 500, last: 20, box: 0, due: 0 };
+  const m = S.merge(a, b);
+  assert.deepEqual(plain(progressOf(m)), { xp: 160, seen: plain(Object.fromEntries([[q, 5], [q2, 1]].sort())), plays: { 1: 3 }, done: { dns: 2 }, repairs: 1 },
+    'max per counter, union of entries: the shared 100 counted once (never 310)');
+  assert.ok(S.sameProgress(m, S.merge(b, a)), 'commutative');
+  // a ledgerless copy meeting an already-migrated save is reconciled the same way (its excess joins the baseline)
+  const migrated = S.merge(a, a);
+  assert.equal(S.merge(migrated, b).xp, 160); assert.equal(S.merge(b, migrated).xp, 160);
+  assert.equal(S.merge(migrated, a).xp, 150, 'the same legacy copy again adds nothing');
+});
+
+test('legacy (3) + (4): after the migration, syncing again is idempotent and new play on two devices adds up', () => {
+  const { ONA } = boot();
+  const S = ONA.store, q = someIds(ONA, 1)[0];
+  const old = legacyBase(ONA, q);
+  let cloud = S.merge(old, JSON.parse(JSON.stringify(old)));          // first sync: the shared baseline (100 XP)
+  let A = JSON.parse(JSON.stringify(cloud)), B = JSON.parse(JSON.stringify(cloud));
+  for (let i = 0; i < 4; i++) { A = S.merge(A, cloud); cloud = S.merge(cloud, A); B = S.merge(B, cloud); cloud = S.merge(cloud, B); }
+  for (const s of [A, B, cloud]) assert.deepEqual(plain(progressOf(s)), plain(progressOf(old)), '(3) repeated syncs change nothing');
+  // (4) each device plays on (the game only touches the totals), then they sync through the cloud
+  A = S.claim(A, 'devA'); B = S.claim(B, 'devB');                    // what js/account.js does before uploading
+  A.xp += 50; A.questions[q].seen += 2; A.levels[1].plays += 1; A.journeys.dns.done += 1;
+  B.xp += 60; B.questions[q].seen += 1; B.levels[1].plays += 1; B.ship.repairs += 1;
+  A = S.claim(A, 'devA'); cloud = S.merge(cloud, A);
+  B = S.claim(B, 'devB'); cloud = S.merge(cloud, B);
+  A = S.merge(A, cloud); B = S.merge(B, cloud);
+  const want = { xp: 210, seen: { [q]: 6 }, plays: { 1: 4 }, done: { dns: 2 }, repairs: 2 };
+  for (const s of [A, B, cloud]) assert.deepEqual(plain(progressOf(s)), want, 'baseline 100 + 50 + 60, every counter');
+  for (let i = 0; i < 3; i++) { A = S.merge(A, cloud); B = S.merge(B, A); cloud = S.merge(cloud, B); }
+  assert.deepEqual(plain(progressOf(cloud)), want, 'and stays there');
+  assert.deepEqual(plain(Object.keys(cloud.dev).sort()), ['baseline', 'devA', 'devB']);
+});
+
+test('merge: a ledgerless save meeting a ledgered cloud save adds only what exceeds it; unknown keys survive', () => {
   const { ONA } = boot();
   const old = { version: 1, created: 5, xp: 40, levels: {}, questions: { q: { seen: 1, correct: 1, wrong: 0, totalMs: 100, last: 3, box: 0, due: 0 } }, sessions: [] };
   const mine = saveWith(ONA, (s) => { s.xp = 10; s.futureThing = { a: 1 }; }, 'A');
-  old.device = 'B';
   const m = ONA.store.merge(mine, old);
-  assert.equal(m.xp, 50); assert.equal(m.questions.q.earned, 1); assert.deepEqual(plain(m.futureThing), { a: 1 });
+  assert.equal(m.xp, 40, 'max(10, 40): the ledgerless copy may contain the ledgered progress'); assert.equal(m.questions.q.earned, 1);
+  assert.deepEqual(plain(m.futureThing), { a: 1 });
+  assert.equal(ONA.store.merge(m, old).xp, 40, 'idempotent');
   assert.throws(() => ONA.store.merge(mine, { version: 2 }), /v1 save/);
 });
 
@@ -469,6 +519,27 @@ test('neon adapter: a bearer token is kept from set-auth-token and dropped on an
   assert.ok(!ls.mem.has('bna.v2.auth.bearer'), 'a 401 removes the stored bearer token at once');
 });
 
+test('neon adapter: a Data API 401 signs out cleanly (bearer removed); a 403 keeps the session', async () => {
+  const cfg = { neonAuthUrl: 'https://a.example/auth', dataApiUrl: 'https://b.example/rest/v1' };
+  const jwt = 'h.' + Buffer.from(JSON.stringify({ sub: 'u1', exp: Math.floor(Date.now() / 1000) + 900 })).toString('base64url') + '.s';
+  let dataStatus = 403;
+  const res = (status, body, headers = {}) => Promise.resolve({ status, ok: status < 300, headers: { get: (k) => headers[k.toLowerCase()] || null }, text: () => Promise.resolve(body == null ? '' : JSON.stringify(body)) });
+  const fake = (url) => {
+    if (url.endsWith('/get-session')) return res(200, { user: { id: 'u1', name: 'Ada' } }, { 'set-auth-token': 'sess-abc' });
+    if (url.endsWith('/token')) return res(200, { token: jwt });
+    return res(dataStatus, { message: 'denied' });
+  };
+  const ls = storage();
+  const t = boot({ ls, config: cfg, fetch: fake });
+  const A = t.ONA.backend.pick(cfg, '').adapter;
+  await A.init();
+  await assert.rejects(A.loadSave(), (e) => e.code === 'auth');
+  assert.equal(ls.mem.get('bna.v2.auth.bearer'), 'sess-abc', '403: the session stays');
+  dataStatus = 401;
+  await assert.rejects(A.loadSave(), (e) => e.code === 'auth');
+  assert.ok(!ls.mem.has('bna.v2.auth.bearer'), '401: the stored bearer token is removed');
+});
+
 // ------------------------------------------------------------------ account sync (mock backend, two devices)
 async function device(shared, { search = '?backend=mock' } = {}) {
   const ls = storage(new Map(), shared);
@@ -490,16 +561,20 @@ test('account: sign-in uploads local progress when the cloud is empty; pseudonym
   const db = a.ONA.account.adapter()._db();
   assert.equal(db.saves['mock-google-1'].state.xp, xp);
   assert.equal(db.scores['mock-google-1'].xp, xp, 'score submitted under the pseudonym');
-  // migration: the guest save had no ledger; the upload attributes all of it to this device, once
-  const dev = db.saves['mock-google-1'].state.dev, me = a.ONA.account.deviceId();
-  assert.deepEqual(plain(Object.keys(dev)), [me]); assert.equal(dev[me].xp, xp);
-  assert.equal(Object.keys(dev[me].q).length, 5);
+  // migration: the guest save had no ledger; with an empty cloud its totals become the shared baseline exactly
+  const dev = db.saves['mock-google-1'].state.dev;
+  assert.deepEqual(plain(Object.keys(dev)), ['baseline']); assert.equal(dev.baseline.xp, xp);
+  assert.equal(Object.keys(dev.baseline.q).length, 5);
+  // later play on this device is credited to the device, on top of the baseline
+  play(a.ONA, someIds(a.ONA, 1, 40)); await a.ONA.account.boundary('run-end');
+  const dev2 = a.ONA.account.adapter()._db().saves['mock-google-1'].state.dev, me = a.ONA.account.deviceId();
+  assert.equal(dev2.baseline.xp, xp); assert.equal(dev2[me].xp, 100); assert.equal(a.ONA.store.state.xp, xp + 100);
   // nothing on the device (outside the fake server's own table) holds the email
   for (const [k, v] of a.ls.mem) assert.ok(!/example\.com/.test(v), 'email stored on the device in ' + k);
   assert.ok(!JSON.stringify(st).includes('example.com'));
 });
 
-test('account: second device merges per entity, so neither device loses progress', async () => {
+test('account: a second device\'s pre-ledger guest save is reconciled with the cloud (max / union, never double-counted), then both add up', async () => {
   const shared = new Map();
   const a = await device(shared);
   play(a.ONA, someIds(a.ONA, 4, 0)); a.ONA.store.levelRec(1).bestStars = 3; a.ONA.store.save();
@@ -510,17 +585,61 @@ test('account: second device merges per entity, so neither device loses progress
   const qb = Object.keys(b.ONA.store.state.questions).sort();
   assert.deepEqual(plain(qb), plain([...someIds(a.ONA, 4, 0), ...someIds(a.ONA, 4, 20)].sort()), 'device B now has both devices\' questions');
   assert.deepEqual([b.ONA.store.levelRec(1).bestStars, b.ONA.store.levelRec(2).bestStars], [3, 2]);
-  assert.equal(b.ONA.store.state.xp, 800, 'xp of both devices added');
+  assert.equal(b.ONA.store.state.xp, 400, 'pre-ledger guest XP reconciled by max (it could be a copy of the cloud progress)');
   assert.ok(b.ls.mem.has('bna.v2.progress.backup'), 'the pre-merge local copy is backed up');
   // A plays on; at its next boundary it picks up B's progress too
   play(a.ONA, someIds(a.ONA, 1, 40));
   await a.ONA.account.boundary('run-end');
   assert.equal(a.ONA.store.levelRec(2).bestStars, 2);
   assert.equal(Object.keys(a.ONA.store.state.questions).length, 9);
-  assert.equal(a.ONA.store.state.xp, 900);
+  assert.equal(a.ONA.store.state.xp, 500);
   assert.equal(a.ONA.account.adapter()._db().saves['mock-google-1'].rev, 3);
   await b.ONA.account.sync();
-  assert.equal(b.ONA.store.state.xp, 900, 'and B catches up to the same total');
+  assert.equal(b.ONA.store.state.xp, 500, 'and B catches up to the same total');
+  // from here on both devices are ledgered: new play on each adds up
+  play(b.ONA, someIds(b.ONA, 1, 80)); await b.ONA.account.boundary('run-end');
+  play(a.ONA, someIds(a.ONA, 1, 81)); await a.ONA.account.boundary('run-end'); await b.ONA.account.sync();
+  assert.equal(a.ONA.store.state.xp, 700); assert.equal(b.ONA.store.state.xp, 700);
+});
+
+test('legacy (1), through sync(): identical ledgerless local + cloud (pre-ledger client) stay at 100 XP, not 200', async () => {
+  const shared = new Map();
+  const d = await device(shared), A = d.ONA.account, q = someIds(d.ONA, 1)[0];
+  await A.signIn('google');                                        // empty account; then simulate a pre-ledger world:
+  const st = legacyBase(d.ONA, q);
+  const db = A.adapter()._db();
+  db.saves['mock-google-1'] = { state: JSON.parse(JSON.stringify(st)), rev: 7, schema: 1, updatedAt: 1 };   // ledgerless cloud copy
+  d.ls.setItem('bna.v2.mock.db', JSON.stringify(db));
+  d.ONA.store.replace(st); delete d.ONA.store.state.dev; d.ONA.store.save();                                // the same, ledgerless, locally
+  await A.sync();
+  const cloud = A.adapter()._db().saves['mock-google-1'].state;
+  for (const s of [d.ONA.store.state, cloud]) assert.deepEqual(plain(progressOf(s)), plain(progressOf(st)), 'unchanged by the migration');
+  assert.deepEqual(plain(Object.keys(cloud.dev)), ['baseline']);
+  await A.sync(); await A.sync();
+  assert.equal(d.ONA.store.state.xp, 100); assert.equal(A.adapter()._db().saves['mock-google-1'].state.xp, 100);
+});
+
+test('legacy (5): a v1-imported save + an empty cloud = exactly the v1 totals, in the cloud and on the device', async () => {
+  const shared = new Map();
+  const ls = storage(new Map(), shared);
+  const v1 = boot({ files: CORE, init: false });
+  const old = v1.ONA.store._fresh(); const q = someIds(v1.ONA, 2);
+  old.xp = 4321; old.levels[1] = { bestStars: 3, bestScore: 900, bestAccuracy: 1, plays: 7 }; old.ship = { tier: 1, repairs: 3 };
+  old.questions[q[0]] = { seen: 9, correct: 6, wrong: 3, earned: 6.5, possible: 9, totalMs: 12345, last: 1, box: 2, due: 5 };
+  old.questions[q[1]] = { seen: 1, correct: 1, wrong: 0, earned: 1, possible: 1, totalMs: 900, last: 2, box: 0, due: 0 };
+  old.journeys.dns = { done: 4, firstTs: 1, lastTs: 9, firstTry: true, hints: 2 };
+  ls.mem.set('ona.progress.v1', JSON.stringify(old));
+  const t = boot({ ls, search: '?backend=mock' });
+  assert.equal(t.ONA.store.importedV1, true);
+  await t.ONA.account.init({ noListeners: true });
+  await t.ONA.account.signIn('google');
+  const cloud = t.ONA.account.adapter()._db().saves['mock-google-1'].state;
+  for (const s of [t.ONA.store.state, cloud]) assert.deepEqual(plain(progressOf(s)), plain(progressOf(old)), 'v1 totals exactly');
+  assert.equal(cloud.questions[q[0]].earned, 6.5);
+  // and a second sync (or a reload) doesn't move them
+  await t.ONA.account.sync(); await t.ONA.account.sync();
+  assert.deepEqual(plain(progressOf(t.ONA.store.state)), plain(progressOf(old)));
+  assert.equal(ls.mem.get('ona.progress.v1'), JSON.stringify(old), 'the v1 key is still untouched');
 });
 
 test('account: shared baseline, both devices earn on the same question / level / journey: both survive every sync, no double counting', async () => {

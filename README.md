@@ -210,7 +210,10 @@ Sign-in, cloud save and the leaderboard are optional and stay **hidden until `js
   - **Journeys:** the first date is the earliest, the latest date the latest.
   - **Sessions:** united by their immutable (id, ts) and capped at 200.
   - **Settings:** stay per device.
-  - **Migration:** a save without a ledger (any guest or v1-imported save) is attributed as a whole to the device that wrote it, at its first sync.
+  - **Migration (pre-ledger saves):** a save without a ledger can't be split by device, and two such copies may hold the same progress. This covers every guest or v1-imported save, and anything written before the ledger existed. Such saves are never added up. At their first merge, they're reconciled **once** into a single shared `baseline` ledger entry, using the old rule: each counter takes the max, and questions, levels and journeys are united. Only changes made after that are credited to a device and add up from then on. If the cloud is empty, the local totals become the baseline exactly.
+    - Two identical copies of 100 XP stay at 100.
+    - Two copies that diverged from a shared 100 (150 and 160) reconcile to 160, so the baseline isn't counted twice.
+    - Guest progress merged into an existing cloud save follows the same max rule, so independent guest play on a second device can be under-counted. It's never double-counted.
 - **Account switching:** the device remembers which account its save belongs to (`bna.v2.owner`, kept across sign-out and account deletion). If a *different* account signs in on the same device, the local save is never merged into it or uploaded as it. It's kept as a local backup (`bna.v2.progress.backup`), and the device adopts that account's cloud save, or starts fresh if it has none.
 - **Concurrent writes:** saves are compare-and-swap on a `rev` counter, so a concurrent write from another device is merged and retried.
 - **Offline:** play carries on, and sync catches up at the next boundary. A cloud save from a newer game version is never overwritten (the player is asked to reload).
@@ -443,7 +446,7 @@ Everything below applies only once the backend is configured (see [Accounts (v2)
 
 **Tokens on this device (threat model):**
 - **The Data API JWT** (about 15 minutes) lives **in memory only**. It's refetched 60 s before it expires and dropped on any 401/403.
-- **A bearer session token** is kept in `localStorage` (`bna.v2.auth.bearer`) only if Neon Auth hands one out instead of a cookie (Phase 0 decides which). It has to live there so the session survives reloads. It's deleted on sign-out, on account deletion and on any 401 from the auth service. The adapter keeps nothing longer-lived than that.
+- **A bearer session token** is kept in `localStorage` (`bna.v2.auth.bearer`) only if Neon Auth hands one out instead of a cookie (Phase 0 decides which). It has to live there so the session survives reloads. It's deleted on sign-out, on account deletion and on any 401, from either the auth service or the Data API; the player is then cleanly signed out. A Data API 403 only drops the JWT. The adapter keeps nothing longer-lived than that.
 - **The risk:** anything in `localStorage` (or a non-`HttpOnly` token) is readable by script on this origin, so **an XSS bug means session theft**. The mitigations:
   - no third-party script is loaded while analytics is off
   - every player-supplied name is escaped and never inserted as HTML
