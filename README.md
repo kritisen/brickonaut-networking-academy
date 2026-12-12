@@ -8,7 +8,7 @@ A space-themed trainer for general networking fundamentals, built to learn cloud
 - **Optional sign-in** with Google or GitHub, with a **cloud save** that follows you between devices.
 - A **leaderboard** under a generated space pseudonym.
 
-All of it is wired for Neon (Postgres + Neon Auth + Data API), but **off until the backend is configured**: with the shipped blank `js/backend-config.js` the game plays exactly like v1, as a guest, and the Leaderboard shows "coming soon". See [Accounts (v2)](#accounts-v2). Usage stats are **off** in v2 (blank Measurement ID; see [Privacy](#privacy)).
+All of it runs on Neon (Postgres + Neon Auth + Data API). `js/backend-config.js` now points at the owner's Neon project (main branch, **US East, `aws-us-east-2`**); with a blank config the game plays exactly like v1, as a guest, and the Leaderboard shows "coming soon". Sign-in is **Google only for now** (GitHub once its OAuth app is set up). See [Accounts (v2)](#accounts-v2). Usage stats are **off** in v2 (blank Measurement ID; see [Privacy](#privacy)).
 
 ![Title screen](screenshots/01-title.jpg)
 
@@ -182,7 +182,7 @@ To add a whole new world, save a data file like the example in step 1 (say `data
 
 ## Accounts (v2)
 
-Sign-in, cloud save and the leaderboard are optional and stay **hidden until `js/backend-config.js` holds the project's two public Neon URLs**. Guests never see a prompt and never touch the network. The design (Option A in the backend research plan) works like this:
+Sign-in, cloud save and the leaderboard are optional and stay **hidden unless `js/backend-config.js` holds the project's two public Neon URLs** (it now does: the main branch of the owner's project, US East `aws-us-east-2`). Guests never see a prompt and never touch the network. The design (Option A in the backend research plan) works like this:
 - **Sign-in:** the static site signs players in with **Neon Auth** (managed Better Auth; Google and GitHub).
 - **Data:** it reads and writes through the **Neon Data API** with the player's JWT, calling RPC functions only.
 - **Security:** players hold no table privileges at all, only EXECUTE on a few `SECURITY DEFINER` functions that touch the caller's own rows. Postgres **row-level security** stays on every table as defence in depth. Leaderboard numbers are derived on the server from the stored save, never claimed by the client. There's no server of our own and no secret in the frontend.
@@ -222,11 +222,13 @@ Sign-in, cloud save and the leaderboard are optional and stay **hidden until `js
 
 ```js
 var BACKEND_CONFIG = {
-  neonAuthUrl: '',        // Neon console → Auth → Auth URL
-  dataApiUrl: '',         // Neon console → Data API → API URL
-  providers: ['google', 'github']
+  neonAuthUrl: 'https://ep-damp-tree-bdzlfcn7.neonauth.c-8.us-east-2.aws.neon.tech/neondb/auth',  // Neon console → Auth → Auth URL (main)
+  dataApiUrl:  'https://ep-damp-tree-bdzlfcn7.apirest.c-8.us-east-2.aws.neon.tech/neondb/rest/v1', // Neon console → Data API → API URL (main)
+  providers: ['google']   // add 'github' once its OAuth app is configured in Neon Auth
 };
 ```
+
+Blank both URLs (`''`) to hide the account feature again. The tests never use this file's values: `tests/smoke_browser.mjs` forces a blank config on every page and blocks all Neon hosts (`tests/neon_hosts.mjs`), and the unit tests run in a sandbox with their own config and a `fetch` that rejects.
 
 **Try it without Neon:** add `?backend=mock` to the URL (for example `index.html?backend=mock`). A local fake backend (`js/backend/mock.js`) with the same interface keeps a fake database in `localStorage`, seeds a few rival pilots, and never touches the network. The game labels it "Mock backend (dev)". The tests use the same adapter.
 
@@ -242,9 +244,13 @@ var BACKEND_CONFIG = {
 | `js/leaderboard.js` | The Leaderboard screen. |
 | `js/identity.js` | Pseudonyms and the public-name rules. |
 
-### Phase 0 checklist (before filling in the config)
+### Phase 0 checklist
 
 The Neon adapter was written without a Neon account. Check each item against the real project, on a dev branch first; each is marked `VERIFY (Phase 0)` in `js/backend/neon.js` and `db/migrations/001_init.sql`.
+
+**Status (2026-12-12):** items 6 and 7 are done on both branches (see [`db/README.md`](db/README.md#status-on-the-real-project)), and item 4's schema/headers part is confirmed. Items 1–3, 5 and 8 need a real sign-in in a browser and are still open. Found so far:
+- A Data API request **without a JWT is rejected** (`401`, `PGRST302`), so guests have no token for `leaderboard()` and see the sign-in prompt (item 5). Fetching Neon Auth's anonymous token (`GET {auth}/token/anonymous`) for guests would be a follow-up.
+- The `401` answer carried `access-control-allow-origin: *`. Re-check CORS with a signed-in request (item 4).
 
 1. **Endpoint paths.** Confirm `POST {auth}/sign-in/social` returns `{ url }` for the redirect, and that `GET {auth}/get-session`, `GET {auth}/token` (a JWT for the Data API) and `POST {auth}/sign-out` work from `https://kritisen.github.io`.
 2. **Session after the OAuth redirect.** Find out whether Neon Auth returns a `neon_auth_session_verifier` (or similar) query parameter that must be exchanged once. `neon.js` passes it to `get-session` and strips it from the URL.
@@ -440,7 +446,7 @@ Everything below applies only once the backend is configured (see [Accounts (v2)
 - Deleted data can remain in Neon's point-in-time-restore history for the project's restore window.
 - Signing out keeps this device's progress unless the player ticks *Also clear this device*.
 
-**Processor:** Neon (Postgres, Neon Auth) stores the account data. The owner picks the region and should name it in `privacy.html`. Google and GitHub act only as identity providers.
+**Processor:** Neon (Postgres, Neon Auth) stores the account data in its **US East** region (`aws-us-east-2`), as named in `privacy.html` and the in-game privacy note. Google and GitHub act only as identity providers.
 
 **No analytics link:** account data is never sent to analytics. No user id, name or email goes to Google Analytics (which is off in v2 anyway).
 

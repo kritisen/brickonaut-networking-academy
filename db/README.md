@@ -3,7 +3,7 @@
 The schema behind sign-in, cloud saves and the leaderboard. The browser talks to Neon directly: Neon Auth for sign-in, the Neon Data API for data. There's no server of our own and no secret in the frontend.
 
 **Security model:**
-- **No table access for players.** The Data API roles hold no table privileges at all: only USAGE on schema `app` and EXECUTE on the RPC functions below.
+- **No table access for players.** The Data API roles hold no table privileges at all: only USAGE on schema `app` and EXECUTE on the RPC functions below. `authenticated` can also execute one helper, `app_private.current_user_id()`, which the RLS policies call (see below). Schema `app_private` isn't exposed by the Data API.
 - **Own rows only.** Every function is `SECURITY DEFINER` with `search_path` pinned to `app`, and reads or writes only the caller's rows (`user_id = auth.user_id()`).
 - **RLS as a second layer.** Row-level security stays enabled with own-row policies, so a table grant added by mistake still can't expose another player's rows (`test_rls.sql` checks this).
 - **Guests:** they can call only `leaderboard()`.
@@ -12,7 +12,7 @@ The schema behind sign-in, cloud saves and the leaderboard. The browser talks to
 |---|---|
 | `migrations/001_init.sql` | Schema `app`: tables `profiles`, `saves`, `leaderboard_entries`; RLS policies; the RPC functions the game calls; minimal grants. Re-runnable. |
 | `test_rls.sql` | Checks:<br>• the derive and clamp functions<br>• that players get no table privileges and guests only the leaderboard<br>• RLS isolation behind a deliberately added grant<br>• the server-derived score and the rate limit<br>• public-fields-only leaderboard<br>• export (sessions without tokens) and delete<br><br>Runs in one transaction and rolls back. |
-| `local_shim.sql` | **Local testing only.** Stand-ins for Neon's roles, `auth.user_id()` and `neon_auth` tables. Never run it on Neon. |
+| `local_shim.sql` | **Local testing only.** Stand-ins for Neon's roles, `auth.user_id()` and `neon_auth` tables. Like Neon, schema `auth` gives the Data API roles no USAGE. Never run it on Neon. |
 | `run_local_tests.sh` | On a throwaway local Postgres, with no Neon account or network:<br>• runs the migration twice<br>• checks from the catalog that players hold no table privileges and can execute exactly the listed functions<br>• runs `test_rls.sql` |
 
 ## What the game calls
@@ -45,6 +45,30 @@ These are plausibility checks, not anti-cheat. The save itself is written by the
 
 **Scale to zero.** Nothing in the schema keeps the compute awake: no cron, no polling, no triggers on a timer. The game syncs only at session boundaries (world or journey finished, page hidden, reload, sign-in). It fetches the leaderboard only when that screen opens, and caches it for 60 s in the browser.
 
+## Status on the real project
+
+Project `empty-river-00901298`, **US East (`aws-us-east-2`)**, Postgres 18, Neon's free plan. Branches: `main` (default, the live game) and `dev`.
+
+| Step | Status |
+|---|---|
+| 1. Project + `dev` branch | Done. Region US East, `aws-us-east-2`. |
+| 2. Neon Auth | Enabled. **Google uses Neon's shared OAuth app for now.** The owner still has to add their own Google and GitHub OAuth apps, with callbacks `{Auth URL}/callback/google` and `{Auth URL}/callback/github`. Then add `'github'` to `providers` in `js/backend-config.js`. |
+| 3. Trusted domain | Done: `https://kritisen.github.io`. |
+| 4. Allow localhost | Done: off on main, on on dev. |
+| 5. Data API | Enabled: Neon Auth JWTs, schema `app` exposed, CORS `https://kritisen.github.io`. |
+| 6. Migration | Applied 2026-12-12 on **dev, then main**: all 37 statements in one transaction. |
+| 7. RLS checks | `ALL RLS CHECKS PASSED` on dev and on main. Rolled back each time, no test rows left. On main, the first run stopped once at the first assertion: the helper didn't return the test `sub`, a check of `request.jwt.claims` handling, not a privilege check. It didn't reproduce in a probe or in the identical rerun, which passed. |
+| 8. Main | Done (6 and 7 on main). |
+| 9. Public URLs | In `js/backend-config.js` (main branch). |
+| 10. Usage | Look after a week of play. |
+
+**Where Neon differed from the local shim** (the migration, shim and tests now match the real project):
+- **Schema `auth` has no USAGE for `authenticated`.** It belongs to `cloud_admin`, and the project owner has no grant option, so `GRANT USAGE ON SCHEMA auth` is a silent no-op. RLS policies run as the querying role, so a policy that calls `auth.user_id()` directly fails with `permission denied for schema auth`. The policies now call `app_private.current_user_id()`, a `SECURITY DEFINER` wrapper owned by the project owner that returns the same JWT `sub`. Schema `app_private` isn't exposed by the Data API, and only `authenticated` may execute the wrapper. The shim used to grant that USAGE, which hid the problem; it no longer does.
+- **Test ids have no Neon Auth user.** Neon's `neon_auth` ids are `uuid`; the functions compare them as text. `test_rls.sql` checks exported session metadata only when the test user has `neon_auth` session rows: locally the shim seeds one, on Neon there are none.
+- **Confirmed as assumed:** roles `authenticator`, `anonymous`, `authenticated`, `neondb_owner` (the owner is already a member of both Data API roles, so `SET ROLE` works); `auth.user_id()` comes from `pg_session_jwt` 0.5.0 and honours `request.jwt.claims`; tables `neon_auth."user"`, `"account"` and `"session"` exist with the columns `export_my_data()` reads.
+
+**How it was applied:** the Neon MCP server runs one statement per call, or a list in one transaction. The file was split on `;` outside `$$` bodies, quotes and comments. The rejoined split was first run through `db/run_local_tests.sh`, then sent as one transaction per branch. For `test_rls.sql` the transaction ended with its own `rollback`; a `select 'ALL RLS CHECKS PASSED'` placed just before it is reached only if every assertion passed, because the MCP doesn't return NOTICEs. `local_shim.sql` was never run on Neon.
+
 ## Apply it in Neon (owner)
 
 1. **Create the project.** In the Neon console, create the project, choosing the region on purpose (US `aws-us-east-2` or EU `aws-eu-central-1`, and say which in the privacy note). Then create a **`dev` branch** for testing.
@@ -52,7 +76,7 @@ These are plausibility checks, not anti-cheat. The save itself is written by the
 3. **Add the trusted domain.** Add exactly `https://kritisen.github.io`: no path, and no wildcard.
 4. **Set localhost per branch.** Turn **Allow localhost** off on the main branch and on on the dev branch.
 5. **Enable the Data API.** On the project, go to **Data API** and enable it. Use Neon Auth as the JWT provider, expose schema **`app`**, and set CORS to `https://kritisen.github.io` (plus `http://localhost:*` on dev only).
-6. **Apply the migration.** Open **SQL Editor** on the **dev** branch, paste all of `migrations/001_init.sql`, and run it. Look out for a `NOTICE: role ... not found`: it means the Data API roles have other names. Rename them in the grants block and run it again.
+6. **Apply the migration.** Open **SQL Editor** on the **dev** branch, paste all of `migrations/001_init.sql`, and run it. It also creates schema `app_private` (the RLS helper). Look out for a `NOTICE: role ... not found`: it means the Data API roles have other names. Rename them in the grants block and run it again.
 7. **Run the RLS checks.** In the same SQL editor, paste and run `test_rls.sql`. Expect `ALL RLS CHECKS PASSED`. If `SET ROLE` is refused, run `GRANT authenticated, anonymous TO <your owner role>;` once.
 8. **Repeat on main.** Repeat steps 6–7 on the **main** branch.
 9. **Hand over the public URLs.** Copy the **Auth URL** and the **Data API URL** of the main branch into `js/backend-config.js`. Both are public, so no keys go there.

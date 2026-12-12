@@ -19,7 +19,7 @@
     'a copy of your game progress (to restore it on any device), and your public profile: a generated space pseudonym, or your provider name only if you choose it. Your email address is never shown or published.</p>' +
     '<p class="modal-text"><b>Leaderboard:</b> signed-in pilots are listed under their public name with all-time XP, stars and worlds cleared. On by default under your pseudonym; turn it off any time in Pilot ID.</p>' +
     '<p class="modal-text"><b>Your data:</b> Settings → Pilot account has <i>Download my data</i> (what the game\'s database holds for your account, as JSON: sign-in record, linked providers, session details without tokens, profile, cloud save and leaderboard entry) and <i>Delete account</i> (removes your account, cloud save, profile and leaderboard entry). Signing out keeps this device\'s progress unless you choose to clear it.</p>' +
-    '<p class="modal-text"><b>Where:</b> accounts and saves are stored with Neon (Postgres), the game\'s database provider. Usage stats, if you allow them, go to Google Analytics and never include your account, name or email.</p>' +
+    '<p class="modal-text"><b>Where:</b> accounts and saves are stored with Neon (Postgres), the game\'s database provider, in its US East region (AWS us-east-2, United States). Usage stats, if you allow them, go to Google Analytics and never include your account, name or email.</p>' +
     '<p class="modal-text"><a href="privacy.html" target="_blank" rel="noopener">Full privacy note</a></p>' +
     '<div class="modal-actions"><button class="btn primary" data-close data-autofocus>Done</button></div>';
 

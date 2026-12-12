@@ -12,6 +12,7 @@ import { join, dirname, normalize, extname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { mobilePass, mobileAudioPass, consentMobilePass, accountMobilePass, CONSENT_COVERS } from './mobile_checks.mjs';
 import { isGoogleUrl, GOOGLE_BLOCK_PATTERNS } from './google_hosts.mjs';
+import { isNeonUrl, NEON_BLOCK_PATTERNS, FORCE_BLANK_BACKEND } from './neon_hosts.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -61,7 +62,11 @@ function onGoogleRequest(p) {
 // v2 accounts: with the blank backend config and with ?backend=mock nothing may leave the machine. Every request
 // that is not file:, data:, the local test server or a (blocked, separately checked) Google host is recorded here,
 // and the run fails if there is even one (so a Neon call, or any CDN, can't sneak in).
+// js/backend-config.js holds the live Neon project's URLs, so every document gets FORCE_BLANK_BACKEND first (the
+// config stays blank whatever the file says), Neon hosts are blocked at the network layer like Google's, and any
+// attempted Neon request is collected in neonRequests and fails the run.
 const externalRequests = [];
+const neonRequests = [];
 const isLocal = (url) => /^(file|data|about|blob|chrome|devtools|chrome-extension):/.test(url) || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(url);
 let ws, msgId = 0;
 const pending = new Map();
@@ -81,6 +86,7 @@ async function connect() {
           else if (m.method === 'Runtime.exceptionThrown') problems.push('exception: ' + (m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text));
           else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') problems.push('log: ' + m.params.entry.text + ' ' + (m.params.entry.url || ''));
           else if (m.method === 'Network.requestWillBeSent' && isGoogle(m.params.request.url)) onGoogleRequest(m.params);
+          else if (m.method === 'Network.requestWillBeSent' && isNeonUrl(m.params.request.url)) { neonRequests.push(m.params.request.url); externalRequests.push(m.params.request.url); }
           else if (m.method === 'Network.requestWillBeSent' && !isLocal(m.params.request.url)) externalRequests.push(m.params.request.url);
           else if (m.method === 'Network.loadingFailed' && googleIds.has(m.params.requestId)) googleIds.get(m.params.requestId).blocked = m.params.blockedReason || m.params.errorText || 'failed';
           else if (m.method === 'Network.responseReceived' && googleIds.has(m.params.requestId)) googleIds.get(m.params.requestId).reached = true;
@@ -573,7 +579,7 @@ async function consentPass(H) {
   }
 }
 
-// v2 accounts. (1) The shipped blank js/backend-config.js: no Sign in button, no account section in Settings, the
+// v2 accounts. (1) Blank config (forced by FORCE_BLANK_BACKEND: the shipped file now holds the live Neon URLs): no Sign in button, no account section in Settings, the
 // Leaderboard shows "coming soon", and no request leaves the machine (externalRequests). (2) ?backend=mock: play a
 // mission as a guest, sign in with Google through the real buttons, get a generated pseudonym (never the provider
 // name or email), re-roll it, switch to the real name and back, hide from / rejoin the leaderboard, see the board
@@ -731,7 +737,8 @@ async function accountPass(H) {
 try {
   await connect();
   await send('Runtime.enable'); await send('Log.enable'); await send('Page.enable');
-  await send('Network.enable'); await send('Network.setBlockedURLs', { urls: GOOGLE_BLOCK_PATTERNS });
+  await send('Network.enable'); await send('Network.setBlockedURLs', { urls: GOOGLE_BLOCK_PATTERNS.concat(NEON_BLOCK_PATTERNS) });
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: FORCE_BLANK_BACKEND });
   // Keep the headless page focused + visible: a CDP-dispatched Escape can otherwise flip document.hidden,
   // which (correctly) suspends audio and throttles timers, and would make focus/timing checks flaky.
   await send('Emulation.setFocusEmulationEnabled', { enabled: true });
@@ -741,6 +748,12 @@ try {
   const url = pathToFileURL(join(root, 'index.html')).href;
   await send('Page.navigate', { url });
   await waitFor(`!!(window.ONA && ONA.game && ONA.game.screen === 'title')`);
+  // the live config was loaded and overridden: BACKEND_CONFIG is blank, the shipped one points at Neon (https only)
+  const cfgProbe = await evaluate(`({ blank: !BACKEND_CONFIG.neonAuthUrl && !BACKEND_CONFIG.dataApiUrl, kind: ONA.account.state().kind || null,
+    shipped: window.__shippedBackendConfig ? [window.__shippedBackendConfig.neonAuthUrl, window.__shippedBackendConfig.dataApiUrl] : null })`);
+  if (!cfgProbe.blank || cfgProbe.kind || !cfgProbe.shipped) problems.push('tests must force a blank backend config over the loaded js/backend-config.js: ' + JSON.stringify(cfgProbe));
+  if (cfgProbe.shipped && cfgProbe.shipped.some((u) => u && !(u.startsWith('https://') && isNeonUrl(u)))) problems.push('shipped backend config is not https Neon: ' + JSON.stringify(cfgProbe.shipped));
+  console.log('Backend config in tests:', JSON.stringify({ forcedBlank: cfgProbe.blank, kind: cfgProbe.kind, shippedNeon: !!(cfgProbe.shipped && cfgProbe.shipped.every(Boolean)) }));
   // deterministic visuals for screenshots
   await evaluate(`localStorage.clear(); Math.random; true`);
   await send('Page.reload'); await waitFor(`!!(window.ONA && ONA.game && ONA.game.screen === 'title')`);
@@ -1432,6 +1445,8 @@ try {
 }
 
 if (googleRequests.length) problems.push('requests to Google analytics hosts (must be zero): ' + googleRequests.join(', '));
+if (neonRequests.length) problems.push('Neon requests attempted (must be zero; tests force a blank config): ' + [...new Set(neonRequests)].slice(0, 10).join(', '));
+console.log('Neon requests:', neonRequests.length);
 if (externalRequests.length) problems.push('requests that left the machine (must be zero; no Neon or CDN calls in tests): ' + [...new Set(externalRequests)].slice(0, 10).join(', '));
 console.log('External (non-local) requests:', externalRequests.length);
 console.log('Google analytics requests:', googleRequests.length);
