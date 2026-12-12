@@ -156,6 +156,41 @@ export async function consentMobilePass(h) {
   return report;
 }
 
+// v2 accounts on phones (run by smoke_browser.mjs accountPass with ?backend=mock, signed in or not): the map's
+// Leaderboard button, the Leaderboard screen (rows, your rank, the toggle or the sign-in prompt) and Settings with
+// the Pilot account panel, on every phone size, with the same layout / 44 px rules as mobilePass.
+export async function accountMobilePass(h, { tag = 'account' } = {}) {
+  const { send, evaluate, sleep, shot, problems } = h;
+  const report = {};
+  for (const ph of PHONES) {
+    await send('Emulation.setDeviceMetricsOverride', { width: ph.w, height: ph.h, deviceScaleFactor: 2, mobile: true, screenOrientation: ph.w > ph.h ? { type: 'landscapePrimary', angle: 90 } : { type: 'portraitPrimary', angle: 0 } });
+    await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+    await sleep(400);
+    const where = (s) => `mobile ${tag} ${ph.label} ${ph.w}x${ph.h} / ${s}:`;
+    const phone = ph.w <= 600;
+    await evaluate(`ONA.game.run = null; ONA.game.closeModal(); ONA.game.show('title'); ONA.game.show('map'); true`); await sleep(900);
+    const map = await evaluate(MEASURE(phone ? ['#map-lb', '#btn-launch', '#topbar .nav-btn', '#topbar .icon-btn'] : ['#topbar .lb-nav', '#btn-launch']));
+    report[ph.id + '-' + tag + '-map'] = map; judge(map, where('map'), problems);
+    await evaluate(`ONA.game.show('leaderboard'); true`);
+    await sleep(900);
+    const signedIn = await evaluate(`!!ONA.account.state().user`);
+    const lb = await evaluate(MEASURE(['#screen-leaderboard .page-head .btn', signedIn ? '#screen-leaderboard .lb-toggle' : '#screen-leaderboard [data-signin]', '#screen-leaderboard .lb-row']));
+    report[ph.id + '-' + tag + '-leaderboard'] = lb; judge(lb, where('leaderboard'), problems);
+    const rows = await evaluate(`(() => { const r = [...document.querySelectorAll('#screen-leaderboard .lb-row')]; return { n: r.length, cut: r.filter((x) => x.scrollWidth > x.clientWidth + 1).length }; })()`);
+    if (!rows.n) problems.push(where('leaderboard') + ' no rows rendered');
+    if (rows.cut) problems.push(where('leaderboard') + ` ${rows.cut} rows overflow sideways`);
+    if (ph.id === 'i15') await shot('mobile/12-leaderboard' + (signedIn ? '' : '-guest'));
+    await shot('mobile-all/' + ph.id + '-' + tag + '-leaderboard');
+    await evaluate(`ONA.game.show('map'); document.querySelector('#topbar .settings-btn').click(); true`); await sleep(500);
+    const set = await evaluate(MEASURE(['#modal #acct-panel .btn', '#modal [data-close]']));
+    report[ph.id + '-' + tag + '-settings'] = set; judge(set, where('settings'), problems);
+    await evaluate(`ONA.game.closeModal(); true`);
+  }
+  await send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  await send('Emulation.clearDeviceMetricsOverride');
+  return report;
+}
+
 export async function mobilePass(h, { audit = false } = {}) {
   const { send, evaluate, sleep, shot, waitFor, clearDialogs, answer, problems, key } = h;
   const report = {};

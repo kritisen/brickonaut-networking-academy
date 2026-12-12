@@ -1,9 +1,14 @@
 /* Progress persistence (localStorage), Leitner repair bay, session log, derived stats. */
 (function (ONA) {
   'use strict';
-  // The 'ona' prefix (and the ONA namespace) date from the game's original name. Keep this key as is: renaming it
-  // would orphan every player's saved progress. Imported save files are matched on `version`, not on the game name.
-  var KEY = 'ona.progress.v1';
+  // v2 of the game is served from the same origin as v1 (kritisen.github.io), so both share one localStorage.
+  // v2 keeps its own keys (prefix 'bna.v2.'), and the first time it starts without a save of its own it copies the
+  // v1 save ('ona.progress.v1', from the game's original name) once, read-only: v1's keys are never written or
+  // deleted, so v1 keeps working side by side. The save format itself is unchanged (`version` 1), so exported files
+  // move freely between v1 and v2. Imported save files are matched on `version`, not on the game name.
+  var KEY = 'bna.v2.progress';
+  var V1_KEY = 'ona.progress.v1';
+  var IMPORT_MARK = 'bna.v2.importedV1';          // set once the v1 save has been copied (or found unreadable)
   var VERSION = 1;
   // Leitner box review intervals (hours). Box 1 = due immediately. Correct in box 5 = repaired (box 0).
   var BOX_HOURS = [0, 0, 4, 24, 72, 168];
@@ -80,12 +85,242 @@
   function load() {
     try {
       var raw = localStorage.getItem(KEY);
-      if (!raw) return fresh();
+      if (!raw) return importV1() || fresh();
       return normalize(JSON.parse(raw));
     } catch (e) {
       console.warn('ONA: progress unreadable, starting fresh', e);
       return fresh();
     }
+  }
+
+  // One-time, read-only copy of the v1 save into v2's own key. Runs only while v2 has no save AND the import mark
+  // is missing, so clearing v2's progress later never brings the v1 copy back. v1's key is only ever read.
+  function importV1() {
+    store.importedV1 = false;
+    if (localStorage.getItem(IMPORT_MARK)) return null;
+    var raw = localStorage.getItem(V1_KEY);
+    if (!raw) return null;
+    var s = null;
+    try { s = normalize(JSON.parse(raw)); } catch (e) { console.warn('ONA: v1 save unreadable, not imported', e); }
+    try {
+      if (s) localStorage.setItem(KEY, JSON.stringify(s));
+      localStorage.setItem(IMPORT_MARK, JSON.stringify({ ts: Date.now(), ok: !!s }));
+    } catch (e) { /* storage full or blocked: play on from memory */ }
+    store.importedV1 = !!s;
+    return s;
+  }
+
+  // ------------------------------------------------ merge (cloud save, two devices)
+  // Deterministic per-entity merge of two saves (see README → Accounts → Cloud save). Pure: neither input changes.
+  //
+  // Cumulative counters (xp, every question's seen/correct/wrong/earned/possible/totalMs, level plays, journey
+  // done/hints, ship repairs) are ADDED across devices, without double counting, through a per-device ledger kept in
+  // the save (`dev`): dev[deviceId] holds only what that device earned. Only that device ever raises its own entry,
+  // so merging takes the max per device per counter (idempotent: merging a copy again changes nothing), and the
+  // totals the game reads are the sum over devices. The game code never touches the ledger: attribute(s, id)
+  // assigns whatever the totals hold beyond the other devices' entries to `id` (that is exactly what this device
+  // added since its last merge), and is run on both sides before merging. `device` = the device that wrote the save.
+  //   e.g. shared baseline 100 XP (dev {A: 100}); A earns 50 → {A: 150}; B earns 60 → {A: 100, B: 60};
+  //        merge → {A: 150, B: 60} = 210 XP on both devices, and merging again stays 210.
+  // Best-of fields keep the max: level bestStars / bestScore / bestAccuracy, bestStreak, shipAt, ship.tier.
+  // questions: box / due / last from the newer attempt. journeys: firstTs min (non-zero), lastTs max, firstTry OR.
+  // sessions: union by (id, ts) (immutable run ids), oldest dropped past MAX_SESSIONS. created: min.
+  // settings: the LOCAL copy (`a`): volume, motion, ... stay per device.
+  // A save without a ledger (guest, v1-imported, pre-ledger) is never credited to a device: see BASELINE below.
+  // merge(a, a) equals a, and merge(a, b) equals merge(b, a) apart from `settings` / `device`.
+  function clone(x) { return JSON.parse(JSON.stringify(x)); }
+  function num(v) { return typeof v === 'number' && isFinite(v) ? v : 0; }
+  function maxOf(x, y, k) { return Math.max(num(x && x[k]), num(y && y[k])); }
+  var QC = ['seen', 'correct', 'wrong', 'earned', 'possible', 'totalMs'];     // per-question counters (ledger order)
+  var UNATTRIBUTED = 'unattributed';
+  function r9(x) { return Math.round(num(x) * 1e9) / 1e9; }                   // fractional partial credit, no float drift
+  function pos(x) { x = r9(x); return x > 0 ? x : 0; }
+  function obj(x) { return x && typeof x === 'object' && !Array.isArray(x) ? x : {}; }
+  // A clean ledger entry: { xp, repairs, q: { id: [6 counters] }, lv: { id: plays }, j: { id: [done, hints] } }
+  function cleanEntry(e) {
+    e = obj(e);
+    var out = { xp: pos(e.xp), repairs: pos(e.repairs), q: {}, lv: {}, j: {} };
+    Object.keys(obj(e.q)).forEach(function (id) { var v = e.q[id]; if (Array.isArray(v)) out.q[id] = QC.map(function (_, i) { return pos(v[i]); }); });
+    Object.keys(obj(e.lv)).forEach(function (id) { var p = pos(e.lv[id]); if (p) out.lv[id] = p; });
+    Object.keys(obj(e.j)).forEach(function (id) { var v = e.j[id]; if (Array.isArray(v)) out.j[id] = [pos(v[0]), pos(v[1])]; });
+    return out;
+  }
+  function cleanLedger(dev) { var out = {}; Object.keys(obj(dev)).forEach(function (id) { if (id) out[id] = cleanEntry(dev[id]); }); return out; }
+  // Sum of the ledger, optionally without one device.
+  function ledgerSum(dev, except) {
+    var t = { xp: 0, repairs: 0, q: {}, lv: {}, j: {} };
+    Object.keys(dev).forEach(function (id) {
+      if (id === except) return;
+      var e = dev[id];
+      t.xp = r9(t.xp + e.xp); t.repairs = r9(t.repairs + e.repairs);
+      Object.keys(e.q).forEach(function (q) { var s = t.q[q] || (t.q[q] = [0, 0, 0, 0, 0, 0]); e.q[q].forEach(function (v, i) { s[i] = r9(s[i] + v); }); });
+      Object.keys(e.lv).forEach(function (l) { t.lv[l] = r9((t.lv[l] || 0) + e.lv[l]); });
+      Object.keys(e.j).forEach(function (j) { var s = t.j[j] || (t.j[j] = [0, 0]); s[0] = r9(s[0] + e.j[j][0]); s[1] = r9(s[1] + e.j[j][1]); });
+    });
+    return t;
+  }
+  // Give `id` everything in the totals beyond the other devices' ledger entries (mutates and returns s).
+  function attribute(s, id) {
+    id = id || s.device || UNATTRIBUTED;
+    var dev = s.dev = cleanLedger(s.dev), o = ledgerSum(dev, id), me = { xp: pos(num(s.xp) - o.xp), repairs: pos(num(s.ship && s.ship.repairs) - o.repairs), q: {}, lv: {}, j: {} };
+    Object.keys(obj(s.questions)).forEach(function (q) {
+      var r = s.questions[q], base = o.q[q] || [0, 0, 0, 0, 0, 0];
+      var v = QC.map(function (k, i) { return pos(num(r[k]) - base[i]); });
+      if (v.some(function (x) { return x > 0; })) me.q[q] = v;
+    });
+    Object.keys(obj(s.levels)).forEach(function (l) { var p = pos(num(s.levels[l] && s.levels[l].plays) - (o.lv[l] || 0)); if (p) me.lv[l] = p; });
+    Object.keys(obj(s.journeys)).forEach(function (j) {
+      var r = s.journeys[j], base = o.j[j] || [0, 0], v = [pos(num(r && r.done) - base[0]), pos(num(r && r.hints) - base[1])];
+      if (v[0] || v[1]) me.j[j] = v;
+    });
+    var empty = !me.xp && !me.repairs && !Object.keys(me.q).length && !Object.keys(me.lv).length && !Object.keys(me.j).length;
+    if (!(empty && !dev[id])) dev[id] = me;      // no empty entry for a device that never added anything
+    s.device = id;
+    return s;
+  }
+  function mergeLedgers(x, y) {
+    var out = {};
+    keysOf(x, y).forEach(function (id) {
+      var a = x[id], b = y[id];
+      if (!a || !b) { out[id] = clone(a || b); return; }
+      var e = { xp: Math.max(a.xp, b.xp), repairs: Math.max(a.repairs, b.repairs), q: {}, lv: {}, j: {} };
+      keysOf(a.q, b.q).forEach(function (q) { e.q[q] = QC.map(function (_, i) { return Math.max(a.q[q] ? a.q[q][i] : 0, b.q[q] ? b.q[q][i] : 0); }); });
+      keysOf(a.lv, b.lv).forEach(function (l) { e.lv[l] = Math.max(a.lv[l] || 0, b.lv[l] || 0); });
+      keysOf(a.j, b.j).forEach(function (j) { e.j[j] = [0, 1].map(function (i) { return Math.max(a.j[j] ? a.j[j][i] : 0, b.j[j] ? b.j[j][i] : 0); }); });
+      out[id] = e;
+    });
+    return out;
+  }
+  // ---- pre-ledger saves (a guest or v1-imported save, or one written before the ledger existed)
+  // Their cumulative totals can't be split by device, and two such copies may well hold the SAME progress (a copy of
+  // a copy), so they are never added up. Instead they are reconciled ONCE into a single shared `baseline` ledger
+  // entry with the old max / union rule, and only changes made after that get attributed to a device.
+  var BASELINE = 'baseline';
+  function hasLedger(s) { return !!s && !!s.dev && typeof s.dev === 'object' && !Array.isArray(s.dev); }
+  function isEmptyEntry(e) { return !e.xp && !e.repairs && !Object.keys(e.q).length && !Object.keys(e.lv).length && !Object.keys(e.j).length; }
+  // The save's cumulative totals, shaped like a ledger entry.
+  function totalsOf(s) {
+    var e = { xp: pos(s.xp), repairs: pos(s.ship && s.ship.repairs), q: {}, lv: {}, j: {} };
+    Object.keys(obj(s.questions)).forEach(function (q) { var r = s.questions[q], v = QC.map(function (k) { return pos(r && r[k]); }); if (v.some(function (x) { return x > 0; })) e.q[q] = v; });
+    Object.keys(obj(s.levels)).forEach(function (l) { var p = pos(s.levels[l] && s.levels[l].plays); if (p) e.lv[l] = p; });
+    Object.keys(obj(s.journeys)).forEach(function (j) { var r = s.journeys[j], v = [pos(r && r.done), pos(r && r.hints)]; if (v[0] || v[1]) e.j[j] = v; });
+    return e;
+  }
+  function combine(x, y, f) {                    // counter-wise f(x, y) over two entries
+    var e = { xp: f(x.xp, y.xp), repairs: f(x.repairs, y.repairs), q: {}, lv: {}, j: {} };
+    keysOf(x.q, y.q).forEach(function (q) { var v = QC.map(function (_, i) { return f(x.q[q] ? x.q[q][i] : 0, y.q[q] ? y.q[q][i] : 0); }); if (v.some(function (n) { return n > 0; })) e.q[q] = v; });
+    keysOf(x.lv, y.lv).forEach(function (l) { var p = f(x.lv[l] || 0, y.lv[l] || 0); if (p > 0) e.lv[l] = p; });
+    keysOf(x.j, y.j).forEach(function (j) { var v = [0, 1].map(function (i) { return f(x.j[j] ? x.j[j][i] : 0, y.j[j] ? y.j[j][i] : 0); }); if (v[0] > 0 || v[1] > 0) e.j[j] = v; });
+    return e;
+  }
+  var EMPTY = { xp: 0, repairs: 0, q: {}, lv: {}, j: {} };
+  // A ledger that also covers totals `t`: whatever t holds beyond the ledger's sum goes into the baseline entry.
+  function withBaseline(dev, t) {
+    var d = clone(dev), extra = combine(t, ledgerSum(d, null), function (x, y) { return pos(x - y); });
+    if (!isEmptyEntry(extra)) d[BASELINE] = combine(d[BASELINE] || EMPTY, extra, function (x, y) { return r9(x + y); });
+    return d;
+  }
+  // Give a pre-ledger save a ledger: all of its totals become the baseline (no device is credited with them).
+  function adoptLedger(s) {
+    if (hasLedger(s)) return s;
+    var t = totalsOf(s);
+    s.dev = {}; if (!isEmptyEntry(t)) s.dev[BASELINE] = t;
+    return s;
+  }
+  function merge(local, remote) {
+    var a = normalize(clone(local)), b = normalize(clone(remote));
+    var la = hasLedger(a), lb = hasLedger(b);
+    if (la) attribute(a);                      // a ledgered save's unexplained totals belong to the device that wrote it
+    if (lb) attribute(b);
+    if (!la && !lb) {                           // two pre-ledger copies: ONE shared baseline = the old max / union
+      var base = combine(totalsOf(a), totalsOf(b), Math.max);
+      a.dev = {}; if (!isEmptyEntry(base)) a.dev[BASELINE] = base;
+      b.dev = clone(a.dev);
+    } else if (!la) a.dev = withBaseline(b.dev, totalsOf(a));
+    else if (!lb) b.dev = withBaseline(a.dev, totalsOf(b));
+    var out = {};
+    // unknown top-level keys (a newer client's additions) survive: remote first, local wins
+    Object.keys(b).concat(Object.keys(a)).forEach(function (k) { out[k] = (k in a ? a : b)[k]; });
+    out.version = VERSION;
+    out.created = Math.min(a.created > 0 ? a.created : Infinity, b.created > 0 ? b.created : Infinity);
+    if (!isFinite(out.created)) out.created = Date.now();
+    out.settings = a.settings;
+    out.device = a.device;
+    out.dev = mergeLedgers(a.dev, b.dev);
+    var T = ledgerSum(out.dev, null);           // the cumulative totals: sum over devices
+    out.xp = T.xp; out.bestStreak = maxOf(a, b, 'bestStreak'); out.shipAt = Math.max(1, maxOf(a, b, 'shipAt'));
+    out.levels = {};
+    keysOf(a.levels, b.levels).forEach(function (id) {
+      var x = a.levels[id], y = b.levels[id];
+      out.levels[id] = { bestStars: maxOf(x, y, 'bestStars'), bestScore: maxOf(x, y, 'bestScore'), bestAccuracy: maxOf(x, y, 'bestAccuracy'), plays: T.lv[id] || 0 };
+    });
+    out.questions = {};
+    keysOf(a.questions, b.questions).forEach(function (id) {
+      var x = a.questions[id], y = b.questions[id], c = T.q[id] || [0, 0, 0, 0, 0, 0];
+      // the newer attempt owns the Leitner position; a tie picks the higher box (then the later due) on both sides
+      var newer = !x || !y ? (x || y) : x.last !== y.last ? (x.last > y.last ? x : y) : (x.box !== y.box ? (x.box > y.box ? x : y) : (x.due >= y.due ? x : y));
+      var r = {};
+      QC.forEach(function (k, i) { r[k] = c[i]; });
+      r.last = maxOf(x, y, 'last'); r.box = newer.box; r.due = newer.due;
+      out.questions[id] = r;
+    });
+    out.journeys = {};
+    keysOf(a.journeys, b.journeys).forEach(function (id) {
+      var x = a.journeys[id] || {}, y = b.journeys[id] || {}, c = T.j[id] || [0, 0];
+      var firsts = [x.firstTs, y.firstTs].filter(function (t) { return t > 0; });
+      out.journeys[id] = { done: c[0], firstTs: firsts.length ? Math.min.apply(null, firsts) : 0, lastTs: maxOf(x, y, 'lastTs'),
+        firstTry: x.firstTry === true || y.firstTry === true, hints: c[1] };
+    });
+    // the same (id, ts) on both sides is one session; if the copies differ, the larger one (by stable JSON) is kept
+    // on both sides, so the result doesn't depend on which device merges
+    var seen = {}, sessions = [];
+    a.sessions.concat(b.sessions).forEach(function (s) {
+      if (!s || typeof s !== 'object') return;
+      var k = String(s.id) + '|' + String(s.ts);
+      if (!seen[k]) { seen[k] = { s: s, j: stable(s) }; sessions.push(k); return; }
+      var j = stable(s); if (j > seen[k].j) seen[k] = { s: s, j: j };
+    });
+    sessions = sessions.map(function (k) { return clone(seen[k].s); });
+    sessions.sort(function (p, q) { return num(p.ts) - num(q.ts) || (String(p.id) < String(q.id) ? -1 : String(p.id) > String(q.id) ? 1 : 0); });
+    out.sessions = sessions.slice(-MAX_SESSIONS);
+    out.ship = { tier: maxOf(a.ship, b.ship, 'tier'), repairs: T.repairs };
+    return out;
+  }
+  function keysOf(x, y) {
+    var k = Object.keys(x || {}); Object.keys(y || {}).forEach(function (i) { if (k.indexOf(i) < 0) k.push(i); });
+    return k.sort();
+  }
+  // Stable JSON (sorted keys) for "did anything change?" checks.
+  function stable(x) {
+    if (Array.isArray(x)) return '[' + x.map(stable).join(',') + ']';
+    if (x && typeof x === 'object') return '{' + Object.keys(x).sort().map(function (k) { return JSON.stringify(k) + ':' + stable(x[k]); }).join(',') + '}';
+    return JSON.stringify(x === undefined ? null : x);
+  }
+  // Same progress, ignoring per-device settings and which device wrote it? (ledgers compared after attribution)
+  function sameProgress(a, b) {
+    var x = clone(a), y = clone(b);
+    if (x.dev || y.dev) { attribute(adoptLedger(x)); attribute(adoptLedger(y)); }
+    delete x.settings; delete y.settings; delete x.device; delete y.device;
+    return stable(x) === stable(y);
+  }
+  // Anything worth keeping (answers, stars, journeys, XP)?
+  function hasProgress(s) {
+    return !!s && (num(s.xp) > 0 || (s.sessions || []).length > 0 || Object.keys(s.questions || {}).length > 0 ||
+      Object.keys(s.journeys || {}).some(function (id) { return s.journeys[id] && s.journeys[id].done > 0; }));
+  }
+  // The public leaderboard numbers of a save: all-time XP, stars, worlds cleared (>= 1 star), plus two plausibility
+  // inputs the server clamps against (graded answers, journeys finished). Nothing else leaves the device for it.
+  function summary(s) {
+    var stars = 0, worlds = 0, answers = 0, journeys = 0;
+    (ONA.LEVELS || []).forEach(function (l) {
+      var r = s.levels && s.levels[l.id];
+      if (l.bonus || !r) return;
+      stars += Math.max(0, Math.min(3, num(r.bestStars)));
+      if (r.bestStars >= 1) worlds++;
+    });
+    Object.keys(s.questions || {}).forEach(function (id) { answers += num(s.questions[id] && s.questions[id].seen); });
+    Object.keys(s.journeys || {}).forEach(function (id) { if (s.journeys[id] && s.journeys[id].done > 0) journeys++; });
+    return { xp: Math.max(0, Math.floor(num(s.xp))), stars: stars, worlds: worlds, answers: answers, journeys: journeys };
   }
 
   function normalize(s) {
@@ -128,14 +363,28 @@
     return s;
   }
 
-  var store = (ONA.store = { state: null, BOX_HOURS: BOX_HOURS, DEFAULT_SETTINGS: DEFAULT_SETTINGS, JOURNEY_XP: JOURNEY_XP, JOURNEY_SPEEDS: JOURNEY_SPEEDS, _migrate: migrate, _migrateSettings: migrateSettings, _migrateShip: migrateShip, _fresh: fresh });
+  var store = (ONA.store = { state: null, BOX_HOURS: BOX_HOURS, DEFAULT_SETTINGS: DEFAULT_SETTINGS, JOURNEY_XP: JOURNEY_XP, JOURNEY_SPEEDS: JOURNEY_SPEEDS, _migrate: migrate, _migrateSettings: migrateSettings, _migrateShip: migrateShip, _fresh: fresh,
+    KEY: KEY, V1_KEY: V1_KEY, IMPORT_MARK: IMPORT_MARK, VERSION: VERSION, MAX_SESSIONS: MAX_SESSIONS, importedV1: false,
+    merge: merge, sameProgress: sameProgress, attribute: function (s, id) { return attribute(s, id); }, hasLedger: hasLedger, adoptLedger: adoptLedger, BASELINE: BASELINE,
+    // the safe way for a device to take credit: a pre-ledger save first becomes the shared baseline, then only
+    // changes beyond it are attributed to `id`
+    claim: function (s, id) { return attribute(adoptLedger(s), id); }, ledgerSum: function (s) { return ledgerSum(cleanLedger(s && s.dev), null); }, hasProgress: hasProgress, summary: summary, normalize: function (s) { return normalize(clone(s)); },
+    onSave: null });
   store.now = function () { return Date.now(); };   // overridable in tests
 
   store.init = function () { store.state = load(); };
-  store.save = function () {
+  // kind: 'settings' for a settings-only write (per device, never synced); anything else is progress.
+  // onSave (js/account.js) only marks the cloud copy as stale; syncing waits for a session boundary.
+  store.save = function (kind) {
     try { localStorage.setItem(KEY, JSON.stringify(store.state)); }
     catch (e) { console.warn('ONA: could not save progress', e); }
+    if (store.onSave) { try { store.onSave(kind || 'progress'); } catch (e) { /* the save itself already happened */ } }
   };
+  // Adopt a whole save (a cloud merge result): normalized, saved, reported as kind 'sync' (not a local edit).
+  store.replace = function (s) { var keep = store.state && store.state.settings; store.state = normalize(clone(s)); if (keep) store.state.settings = keep; store.save('sync'); return store.state; };
+  // "Also clear this device": drop v2's progress (settings stay). The v1 save and the import mark are left alone,
+  // so the v1 copy is not imported again.
+  store.clearDevice = function () { var keep = store.state.settings; store.state = fresh(); store.state.settings = keep; store.save('clear'); };
 
   // Read or write one setting. Writes go through migrateSettings, so bad values are coerced
   // (volumes clamped to 0..1, unknown motion → 'auto') before they're saved.
@@ -148,7 +397,7 @@
     if (k === 'analytics' && typeof v === 'boolean') next.analyticsConsent = v ? 'granted' : 'denied';
     if (k === 'analyticsConsent' && v === null) next.analytics = DEFAULT_SETTINGS.analytics;   // back to "not answered"
     store.state.settings = migrateSettings(next);
-    if (!(opts && opts.noSave)) store.save();
+    if (!(opts && opts.noSave)) store.save('settings');
     return store.state.settings[k];
   };
 

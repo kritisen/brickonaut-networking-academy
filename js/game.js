@@ -44,6 +44,7 @@
     if (name === 'map') renderMap();
     if (name === 'bay') renderBay();
     if (name === 'log') renderLog();
+    if (name === 'leaderboard' && ONA.leaderboard) ONA.leaderboard.render();
     renderTopbar();
     syncConsent();
     var focusable = $('#screen-' + name + ' [data-autofocus]');
@@ -55,7 +56,8 @@
   function syncMood() { ONA.music.setMood(ONA.music.moodFor(G.screen, G.run, G.journeyOpen)); }
   // Holo-sim journey opened/closed (js/journeys.js): calm bed, music lowered under the narration, restored after.
   // The run itself is untouched: the clock is frozen by journeyOpen and journeys never call the answer/damage path.
-  G.onJourney = function () { syncMood(); ONA.audio.apply(); syncConsent(); };
+  // Closing a journey is a session boundary for the cloud save (js/account.js; a no-op for guests).
+  G.onJourney = function (open) { syncMood(); ONA.audio.apply(); syncConsent(); if (open === false && ONA.account) ONA.account.boundary('journey'); };
 
   // First user gesture (Enter / click / any key): create the AudioContext and start music.
   // The "Music on" toast shows once per visit, the first time music actually starts. The flag is set only then,
@@ -232,6 +234,7 @@
     $$('.nav-btn').forEach(function (n) { n.classList.toggle('current', n.dataset.go === G.screen); });
     syncMute();
   }
+  G.renderTopbar = renderTopbar;
 
   function syncMute() {
     syncSoundChip();
@@ -395,6 +398,7 @@
   }
   function closeModal() { if (!G.modalOpen) return; $('#modal').classList.remove('open'); G.modalOpen = false; closeLayer($('#modal')); if (G.onModalClose) { var f = G.onModalClose; G.onModalClose = null; f(); } }
   G.closeModal = closeModal;
+  G.modal = modal;
 
   function confirmBox(title, text, okLabel, danger) {
     return new Promise(function (resolve) {
@@ -411,6 +415,8 @@
     });
   }
 
+  G.confirmBox = confirmBox;
+  G.toast = toast;
   function toast(text, kind) {
     var t = el('div', { class: 'toast ' + (kind || ''), role: 'status', text: text });
     $('#toasts').appendChild(t);
@@ -1151,6 +1157,7 @@
       id: run.id, ts: run.startTs, mode: run.mode, level: run.level ? run.level.id : null, n: n, answered: answered,
       score: +sum.toFixed(3), acc: +accAnswered.toFixed(4), xp: run.xp, ms: run.answerMs, stars: stars, outcome: outcome, bestStreak: run.bestStreak
     });
+    if (ONA.account) ONA.account.boundary('run-end');   // world finished: sync the cloud save (signed-in players only)
     var outro = run.mode === 'mission' && outcome === 'complete' && stars >= 1 ? run.level.outro : null;
     var tok = beginSeq(run);
     // open a dialog only if this run still owns the screen; mark it so cancelling the sequence closes it
@@ -1369,7 +1376,9 @@
       rd.readAsText(f);
     });
     $('#log-reset').addEventListener('click', function () {
-      confirmBox('Reset all progress?', 'This wipes XP, stars, Repair Bay and the Captain\'s Log on this device. Export first if you want a backup.', 'Reset everything', true).then(function (yes) {
+      var signedIn = ONA.account && ONA.account.signedIn();
+      confirmBox('Reset all progress?', 'This wipes XP, stars, Repair Bay and the Captain\'s Log on this device. Export first if you want a backup.' +
+        (signedIn ? ' You\'re signed in: your cloud save keeps your progress and brings it back at the next sync. To erase it everywhere, use Settings → Delete account.' : ''), 'Reset everything', true).then(function (yes) {
         if (!yes) return; store.reset(); toast('Progress reset'); renderLog(); renderTopbar();
       });
     });
@@ -1388,6 +1397,7 @@
   function openSettings() {
     var s = store.state.settings;
     modal('<h2 class="modal-title">Ship settings</h2>' +
+      (ONA.accountUI ? ONA.accountUI.settingsHtml() : '') +
       toggleRow('set-free', 'Free roam', 'Unlock every world, whatever your star ratings.', s.freeRoam) +
       toggleRow('set-sound', 'All sound', 'Master switch for music and effects<span class="kbd-only"> (<kbd>M</kbd>)</span>. Everything is synthesized in the browser.', !s.muted) +
       audioRow('music', 'Music', 'Ambient soundtrack that shifts with each area<span class="kbd-only"> (<kbd>N</kbd>)</span>.') +
@@ -1398,6 +1408,7 @@
       '<h3 class="modal-sub kbd-only">Keyboard</h3><ul class="keys kbd-only"><li><kbd>1</kbd>–<kbd>9</kbd> pick an answer or diagram node</li><li><kbd>Enter</kbd> lock in / continue / launch</li><li><kbd>↑</kbd><kbd>↓</kbd> move the picked step in sequence questions</li><li><kbd>←</kbd><kbd>→</kbd> cycle worlds on the galaxy map</li><li><kbd>M</kbd> mute all · <kbd>N</kbd> music on/off · <kbd>Esc</kbd> pause / close</li></ul>' +
       '<div class="modal-actions"><button class="btn primary" data-close data-autofocus>Done</button></div>');
     var b = $('#modal-body');
+    if (ONA.accountUI) ONA.accountUI.bindSettings();
     $('#set-free').addEventListener('change', function (e) { store.setting('freeRoam', e.target.checked); if (G.screen === 'map') renderMap(); });
     // switching sound on starts audio inside this gesture; switching it off only stops things (never startAudio)
     $('#set-sound').addEventListener('change', function (e) { store.setting('muted', !e.target.checked); if (!e.target.checked) cancelSoundToasts(); startAudio(); applyAudio(); syncAudioControls(); if (e.target.checked) sfx.click(); });
@@ -1609,6 +1620,7 @@
     // later gestures (touchend / click / pointerup / keydown) keep unlocking until the context runs: js/audio.js
     $('#sound-chip').addEventListener('click', function () { startAudio(); sfx.click(); syncSoundChip(); });
     var start = (location.hash || '').replace('#', '');
-    show(['map', 'log', 'bay'].indexOf(start) >= 0 ? start : 'title');
+    if (ONA.accountUI) ONA.accountUI.init();
+    show(['map', 'log', 'bay', 'leaderboard'].indexOf(start) >= 0 ? start : 'title');
   };
 })(window.ONA);
