@@ -1239,3 +1239,106 @@ body.consent-on[data-screen="map"] .map-legend { visibility: hidden; }
   .consent { right: auto; width: min(360px, 44vw); }
   body.consent-on #screen-title { padding-bottom: 0; }
 }
+
+/* ---------- v2 accounts: top-bar pilot button, Pilot ID panel, leaderboard (js/account-ui.js, js/leaderboard.js) ---------- */
+.account-btn[hidden] { display: none; }
+.account-btn.signed-in { color: var(--mint); border-color: rgba(124, 247, 195, .45); box-shadow: 0 0 14px rgba(124, 247, 195, .18) inset; }
+.map-lb { display: none; }
+.map-lb svg, .lb-signin svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.linkish { padding: 0; border: 0; background: none; color: var(--cyan); font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.linkish:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; border-radius: 4px; }
+
+.acct-panel { padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.acct-panel .modal-text { margin: 0 0 12px; }
+.acct-signin, .lb-signin, .acct-actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0; }
+.acct-id { display: grid; gap: 2px; padding: 12px 14px; margin: 4px 0 6px; border: 1px solid var(--line); border-radius: 12px; background: rgba(79, 209, 255, .06); }
+.acct-id b { font: 800 22px/1.15 var(--display); letter-spacing: .04em; color: var(--gold); overflow-wrap: anywhere; }
+.acct-status { font-size: 13px; color: var(--muted); }
+.acct-status.bad { color: #ff8fa3; }
+.acct-note { margin: 8px 0 4px; font-size: 13px; color: var(--muted); }
+.acct-mock, .lb-mock { display: inline-block; margin: 0 0 10px; font-size: 12px; }
+.acct-mode .seg { flex-wrap: wrap; max-width: 60%; }
+.acct-mode .seg button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acct-mode .seg button:disabled { opacity: .45; cursor: not-allowed; }
+
+.lb-page { max-width: 960px; }
+.lb-card, .lb-me, .lb-guest { margin-bottom: 16px; }
+.lb-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.lb-row { display: grid; grid-template-columns: 44px minmax(0, 1fr) 64px 64px 110px; gap: 12px; align-items: center; padding: 10px 14px; border: 1px solid transparent; border-radius: 12px; background: rgba(255, 255, 255, .03); }
+.lb-row.me { border-color: rgba(124, 247, 195, .5); background: rgba(124, 247, 195, .08); }
+.lb-rank { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--line); font: 800 15px var(--mono); color: var(--muted); }
+.lb-row.medal-1 .lb-rank { color: #1b1300; background: linear-gradient(180deg, #ffe9a6, var(--gold)); border-color: transparent; box-shadow: 0 0 14px rgba(246, 196, 83, .6); }
+.lb-row.medal-2 .lb-rank { color: #0b1020; background: linear-gradient(180deg, #ffffff, #c9d3f2); border-color: transparent; }
+.lb-row.medal-3 .lb-rank { color: #1e0e00; background: linear-gradient(180deg, #ffc89a, #d98a4b); border-color: transparent; }
+.lb-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
+.lb-you { margin-left: 6px; font-size: 11px; vertical-align: middle; }
+.lb-stars, .lb-worlds, .lb-xp { font-family: var(--mono); text-align: right; white-space: nowrap; }
+.lb-stars { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; }
+.lb-star { width: 15px; height: 15px; fill: var(--gold); }
+.lb-worlds small, .lb-xp small { color: var(--dim); }
+.lb-xp { color: var(--gold); font-weight: 700; }
+.lb-me { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 24px; }
+.lb-me-main { display: grid; gap: 2px; min-width: 0; }
+.lb-me-name { font: 800 22px/1.15 var(--display); letter-spacing: .04em; color: var(--mint); overflow-wrap: anywhere; }
+.lb-me-stats { font-family: var(--mono); color: var(--muted); }
+.lb-toggle { flex: 1 1 320px; border-bottom: 0; max-width: 520px; }
+.lb-guest p { margin: 0 0 6px; color: var(--muted); }
+.lb-guest b { color: var(--text); }
+.lb-note { font-size: 13px; color: var(--dim); }
+.lb-soon { max-width: 640px; margin: 16px auto 0; }
+.lb-art { width: 140px; height: 140px; margin: 0 auto; display: block; }
+.lb-art-halo { fill: rgba(79, 209, 255, .08); stroke: var(--line-hi); stroke-dasharray: 3 5; }
+.lb-art-cup { fill: rgba(246, 196, 83, .25); stroke: var(--gold); stroke-width: 1.6; }
+.lb-art-line { fill: none; stroke: var(--gold); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.lb-art-sat { fill: #fff; }
+
+@media (hover: none) and (pointer: coarse) {
+  .linkish { min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; }
+}
+/* Top bar with the Leaderboard (and Pilot ID) buttons. v1 had no room to spare (from ~1370 px down, the brand
+   title ran under the rank and the nav labels wrapped onto two lines). v2 steps it down so nothing overlaps or
+   wraps at any width (tests/smoke_browser.mjs topbarCheck):
+     <= 1600  Leaderboard button icon-only (aria-label + title keep its name), narrower rank
+     <= 1500  brand title hidden (the mark stays; the title screen carries the name)
+     <= 1280  rank block hidden (was 1180)
+     <= 1000  compact nav labels (was 900)
+     <=  900  Pilot ID button hidden: sign in from Settings or the Leaderboard screen
+     <=  820  icon-only nav (was 700), also on phone landscape
+     <=  600  phone layout: the map carries the Leaderboard button */
+.nav-btn { white-space: nowrap; }
+.brand b { overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 1600px) {
+  .lb-nav .nav-label { display: none; }
+  .lb-nav { padding: 0 10px; }
+  .rank { width: 180px; }
+}
+@media (max-width: 1500px) { .brand div { display: none; } }
+@media (max-width: 1280px) { .rank { display: none; } }
+@media (max-width: 1000px) { .nav-btn { padding: 0 10px; font-size: 13px; } }
+@media (max-width: 900px) { .account-btn { display: none; } }
+@media (max-width: 820px), (max-height: 500px) and (orientation: landscape) {
+  .nav-btn { font-size: 0; gap: 0; padding: 0 10px; }
+  .nav-btn svg { width: 22px; height: 22px; }
+}
+/* phone landscape: the top bar is full; sign-in lives in Settings and on the Leaderboard screen */
+@media (max-height: 500px) and (orientation: landscape) {
+  .account-btn { display: none; }
+}
+@media (max-width: 600px) {
+  /* no room in the phone top bar: the map carries the Leaderboard button, Settings carries sign-in */
+  .lb-nav, .account-btn { display: none; }
+  .nav-btn { padding: 0; }            /* keep v1's 44 px square phone buttons (the 820 px rule above adds padding) */
+  .map-lb { display: inline-flex; align-items: center; gap: 6px; position: absolute; z-index: 5; top: calc(72px + env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); min-height: 44px; background: rgba(8, 12, 36, .78); }
+  /* two lines per pilot: rank · name · XP, then stars and worlds under the name, so names stay readable */
+  .lb-row { grid-template-columns: 36px minmax(0, 1fr) auto; grid-template-areas: 'rank name xp' 'rank meta meta'; column-gap: 10px; row-gap: 2px; padding: 8px 12px; font-size: 14px; }
+  .lb-rank { grid-area: rank; }
+  .lb-name { grid-area: name; }
+  .lb-xp { grid-area: xp; }
+  .lb-stars { grid-area: meta; justify-content: flex-start; font-size: 12.5px; color: var(--muted); }
+  .lb-worlds { grid-area: meta; justify-self: start; margin-left: 56px; font-size: 12.5px; color: var(--muted); }
+  .lb-worlds::after { content: ' worlds'; color: var(--dim); }
+  .lb-rank { width: 32px; height: 32px; font-size: 13px; }
+  .lb-me-name, .acct-id b { font-size: 19px; }
+  .acct-mode { flex-wrap: wrap; }
+  .acct-mode .seg { max-width: 100%; }
+}

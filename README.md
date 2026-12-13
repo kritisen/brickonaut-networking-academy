@@ -4,6 +4,12 @@ A space-themed trainer for general networking fundamentals, built to learn cloud
 
 **Play online:** https://kritisen.github.io/brickonaut-networking-academy/
 
+Playing as a guest needs nothing. Optionally you can also:
+- **sign in** with Google (GitHub planned), with a **cloud save** that follows you between devices;
+- join the **leaderboard** under a generated space pseudonym.
+
+Accounts run on Neon (Postgres + Neon Auth + Data API). `js/backend-config.js` points at the owner's Neon project (main branch, **US East, `aws-us-east-2`**); with a blank config the game plays as a guest-only game and the Leaderboard shows "coming soon". Sign-in is **Google only for now** (GitHub once its OAuth app is set up). See [Accounts](#accounts). The published site also collects anonymous usage stats with Google Analytics (EU/EEA, UK and Swiss players are asked first); see [Privacy](#privacy).
+
 ![Title screen](screenshots/01-title.jpg)
 
 ![Galaxy map](screenshots/11-galaxy-map-progress.jpg)
@@ -13,6 +19,8 @@ A space-themed trainer for general networking fundamentals, built to learn cloud
 Open `index.html` in a browser. You can double-click it, since it runs straight from `file://`. There's no build step, server, network access, or dependency. It works offline in Chrome, Safari, Edge, and Firefox on a laptop, an iPad or a phone.
 
 Progress saves to `localStorage` in that browser.
+
+The game keeps its progress under `bna.v2.progress` (an internal key name). Earlier releases of the game at this same address saved under `ona.progress.v1`, in the same browser storage. The first time the game starts without a save of its own, it **copies that earlier save once, read-only**, settings and usage-stats answer included, so returning players keep everything and aren't asked again. It never writes or deletes the old key. Clearing progress later does not bring the old copy back (an import mark, `bna.v2.importedV1`, records that it happened). `tests/unit_account.mjs` checks this against the last earlier release's own save code.
 
 ### On a phone
 
@@ -172,16 +180,115 @@ Questions live in data files, separate from the engine: `data/questions.js` hold
 
 To add a whole new world, save a data file like the example in step 1 (say `data/bonus_cidr.js`) with a new numeric `id` and `map: {x, y}`. Then add a `<script>` tag for it in `index.html` and add the file to `DATA_FILES` in `tests/validate_questions.mjs`.
 
+## Accounts
+
+Sign-in, cloud save and the leaderboard are optional and stay **hidden unless `js/backend-config.js` holds the project's two public Neon URLs** (it now does: the main branch of the owner's project, US East `aws-us-east-2`). Guests are never asked to sign in unless they open the sign-in or Leaderboard screens. With the live config, the game checks for an existing session at load (`GET {auth}/get-session`) and asks for the board when the Leaderboard opens; a guest's answers and progress are never sent. The design (Option A in the backend research plan) works like this:
+- **Sign-in:** the static site signs players in with **Neon Auth** (managed Better Auth). **Google** is live; **GitHub is planned** (the adapter supports it, and it goes into `providers` once its OAuth app is configured).
+- **Data:** it reads and writes through the **Neon Data API** with the player's JWT, calling RPC functions only.
+- **Security:** players hold no table privileges at all, only EXECUTE on a few `SECURITY DEFINER` functions that touch the caller's own rows. Postgres **row-level security** stays on every table as defence in depth. Leaderboard numbers are derived on the server from the stored save, never claimed by the client. There's no server of our own and no secret in the frontend.
+- **Schema, RLS and setup:** see [`db/README.md`](db/README.md).
+
+| | |
+|---|---|
+| ![Leaderboard: your rank under a pseudonym, the Show me toggle, and the top pilots with stars, worlds and XP](screenshots/49-leaderboard.jpg) | ![Leaderboard on an iPhone](screenshots/mobile/12-leaderboard.jpg) |
+| ![First sign-in: the generated public name, re-roll, real-name option, leaderboard toggle, download / sign out / delete](screenshots/48-welcome-pseudonym.jpg) | ![Leaderboard with the blank config: coming soon](screenshots/46-leaderboard-coming-soon.jpg) |
+
+**What the player gets:**
+- **Sign in** sits in the top bar on wide screens, in *Settings → Pilot account* everywhere, and on the Leaderboard screen. Sign-in survives reloads (session restore). **Sign out** keeps this device's progress, and you can tick **Also clear this device** for a shared computer.
+- **A public name.** The first sign-in generates a **space pseudonym** (for example *Captain Nova Vega* or *Lieutenant Quasar-7*). It's random rather than derived from the account, you can re-roll it, and it comes from curated word lists that the tests check combination by combination. *Show my name as* can switch to the provider's name instead. The pseudonym is the default everywhere, and the email address is never shown or stored in public data.
+- **The leaderboard** (top bar on wide screens, the galaxy map's button on phones) ranks all-time XP, and also shows stars and worlds cleared. It lists the top 50 plus *your rank*. **Show me on the leaderboard** is on by default under the pseudonym, and you can turn it off in one tap. Guests can't view the board yet: `app.leaderboard()` is granted to `anonymous`, but the Neon Data API requires a bearer token, so today a guest gets `401` and sees a sign-in prompt instead of the board. Showing the board to guests needs a Neon Auth anonymous token (`GET {auth}/token/anonymous`), a follow-up. The board is fetched only when the screen opens and is cached for 60 s, with no polling, so Neon can scale to zero.
+- **Your data:** *Settings → Pilot account* has **Download my data** and **Delete account**. There's also an in-game **Privacy** note and [`privacy.html`](privacy.html).
+
+**Cloud save and sync:**
+- **Local first.** `localStorage` stays the source of truth while playing. An answer only bumps a local change counter.
+- **When it syncs:** at **session boundaries**: sign-in, reload, a world or journey finished, page hidden (one `keepalive` write), and coming back online.
+- **Dirty tracking:** a sync records which local change it uploaded, so an answer given while an upload is in flight stays dirty and goes up at the next boundary. The leaderboard refresh is tracked separately: if it fails (offline, rate limit), it's retried at the next boundary even when the save has nothing new.
+- **First sign-in:** guest progress that no account owned yet is uploaded if the cloud is empty, or merged with the cloud save.
+- **Merge** (`ONA.store.merge`): neither device loses progress, and syncing the same save again never double counts.
+  - **Cumulative counters add up across devices:** XP, each question's seen / correct / wrong / earned / possible / time, level plays, journey runs and hints, and ship repairs. The save carries a small per-device ledger (`dev`, keyed by a random browser id in `bna.v2.device`). Each device's entry holds only what that device earned, the merge takes the max per device per counter, and the totals the game shows are the sum. For example, if two devices start from a shared 100 XP and one earns 50 while the other earns 60, both show 210 after syncing, however often they sync.
+  - **Best-of fields take the max:** level best stars / score / accuracy, best streak, ship tier. A question's box / due come from the newer attempt.
+  - **Journeys:** the first date is the earliest, the latest date the latest.
+  - **Sessions:** united by their immutable (id, ts) and capped at 200.
+  - **Settings:** stay per device.
+  - **Migration (pre-ledger saves):** a save without a ledger can't be split by device, and two such copies may hold the same progress. This covers every guest or v1-imported save, and anything written before the ledger existed. Such saves are never added up. At their first merge, they're reconciled **once** into a single shared `baseline` ledger entry, using the old rule: each counter takes the max, and questions, levels and journeys are united. Only changes made after that are credited to a device and add up from then on. If the cloud is empty, the local totals become the baseline exactly.
+    - Two identical copies of 100 XP stay at 100.
+    - Two copies that diverged from a shared 100 (150 and 160) reconcile to 160, so the baseline isn't counted twice.
+    - Guest progress merged into an existing cloud save follows the same max rule, so independent guest play on a second device can be under-counted. It's never double-counted.
+- **Account switching:** the device remembers which account its save belongs to (`bna.v2.owner`, kept across sign-out and account deletion). If a *different* account signs in on the same device, the local save is never merged into it or uploaded as it. It's kept as a local backup (`bna.v2.progress.backup`), and the device adopts that account's cloud save, or starts fresh if it has none.
+- **Concurrent writes:** saves are compare-and-swap on a `rev` counter, so a concurrent write from another device is merged and retried.
+- **Offline:** play carries on, and sync catches up at the next boundary. A cloud save from a newer game version is never overwritten (the player is asked to reload).
+
+**Config** (`js/backend-config.js`, public values only):
+
+```js
+var BACKEND_CONFIG = {
+  neonAuthUrl: 'https://ep-damp-tree-bdzlfcn7.neonauth.c-8.us-east-2.aws.neon.tech/neondb/auth',  // Neon console → Auth → Auth URL (main)
+  dataApiUrl:  'https://ep-damp-tree-bdzlfcn7.apirest.c-8.us-east-2.aws.neon.tech/neondb/rest/v1', // Neon console → Data API → API URL (main)
+  providers: ['google']   // add 'github' once its OAuth app is configured in Neon Auth
+};
+```
+
+Blank both URLs (`''`) to hide the account feature again. The tests never use this file's values: `tests/smoke_browser.mjs` forces a blank config on every page and blocks all Neon hosts (`tests/neon_hosts.mjs`), and the unit tests run in a sandbox with their own config and a `fetch` that rejects.
+
+**Try it without Neon:** add `?backend=mock` to the URL (for example `index.html?backend=mock`). A local fake backend (`js/backend/mock.js`) with the same interface keeps a fake database in `localStorage`, seeds a few rival pilots, and never touches the network. The game labels it "Mock backend (dev)". The tests use the same adapter.
+
+**Code:**
+
+| Path | What it does |
+|---|---|
+| `js/backend/backend.js` | Picks the adapter. Holds the adapter contract and the score clamps (`LIMITS`, mirrored in SQL). |
+| `js/backend/neon.js` | The Neon adapter, written against the documented HTTP endpoints, with no SDK and no build step. |
+| `js/backend/mock.js` | The fake. |
+| `js/account.js` | Session, sync, profile, leaderboard cache. |
+| `js/account-ui.js` | Top-bar button, Pilot account panel, sign-out / delete flows, privacy note. |
+| `js/leaderboard.js` | The Leaderboard screen. |
+| `js/identity.js` | Pseudonyms and the public-name rules. |
+
+### Phase 0 checklist
+
+The Neon adapter was written without a Neon account. Check each item against the real project, on a dev branch first; each is marked `VERIFY (Phase 0)` in `js/backend/neon.js` and `db/migrations/001_init.sql`.
+
+**Status (2026-12-12):** items 6 and 7 are done on both branches (see [`db/README.md`](db/README.md#status-on-the-real-project)), and item 4's schema/headers part is confirmed. Items 1–3 and 8 need a real sign-in in a browser and are still open; item 5 is answered (no token → `401`) with a follow-up. Found so far:
+- A Data API request **without a JWT is rejected** (`401`, `PGRST302`), so guests have no token for `leaderboard()` and see the sign-in prompt (item 5). Fetching Neon Auth's anonymous token (`GET {auth}/token/anonymous`) for guests would be a follow-up.
+- The `401` answer carried `access-control-allow-origin: *`. Re-check CORS with a signed-in request (item 4).
+
+1. **Endpoint paths.** Confirm `POST {auth}/sign-in/social` returns `{ url }` for the redirect, and that `GET {auth}/get-session`, `GET {auth}/token` (a JWT for the Data API) and `POST {auth}/sign-out` work from `https://kritisen.github.io`.
+2. **Session after the OAuth redirect.** Find out whether Neon Auth returns a `neon_auth_session_verifier` (or similar) query parameter that must be exchanged once. `neon.js` passes it to `get-session` and strips it from the URL.
+3. **Safari (macOS and iOS), Chrome and Firefox (strict).** Check that the session survives a reload and a browser restart. The Neon Auth session is cross-site from `github.io`: if the cookie is blocked and there's no bearer token (`set-auth-token` header), use PLAN.md Option B (custom domain + first-party proxy).
+4. **Data API settings.** Schema `app` must be exposed, the `Accept-Profile`/`Content-Profile: app` headers must work, and CORS must allow `https://kritisen.github.io` and nothing else.
+5. **Anonymous access.** Checked: a call without a token is rejected (`401`, `PGRST302`), so guests see "Sign in to see the fleet rankings". Still open: anonymous tokens for guests (`GET {auth}/token/anonymous`).
+6. **Database names.** Confirm the role names `authenticated` / `anonymous`, `auth.user_id()`, and the `neon_auth` table layout used by `export_my_data()` / `delete_my_account()`.
+7. **RLS from SQL.** Run `db/test_rls.sql` on the dev branch and expect `ALL RLS CHECKS PASSED`. It needs `auth.user_id()` to honour `request.jwt.claims`; if it doesn't, run the same checks through the Data API with two test accounts.
+8. **Rate limiting.** Check whether Neon Auth's own rate limiting is on.
+
+**What the owner hands over from Neon:** public URLs only.
+- the **Auth URL** of the main branch → `neonAuthUrl`
+- the **Data API URL** of the main branch → `dataApiUrl`
+- for testing first, the dev branch's two URLs, used locally only
+
+Never hand over a connection string, API key, OAuth client secret or password. OAuth client secrets live only in the Neon console.
+
 ## Tests
 
 ```sh
 node tests/validate_questions.mjs   # question-bank gate (no deps)
 node tests/unit_store.mjs           # store unit tests: Leitner, partial credit, migrations, audio settings, moods, ship modules + tiers
 node tests/unit_analytics.mjs       # analytics unit tests: no-op without an id / over file:// / with GPC or DNT / switch off, consent, param shapes
+node tests/unit_account.mjs         # accounts: pseudonyms + word lists, merge properties, earlier-save import, blank config = guest game,
+                                    #   mock adapter contract, Neon adapter request shapes (fake fetch), two-device sync, leaderboard HTML
 node tests/smoke_browser.mjs        # headless Chrome: plays missions, checks the ship, dialog a11y and music, fails on console errors
                                     #   --no-shots to skip screenshots, --shots-only 34,39 for a subset
                                     #   --mobile-only for just the phone pass, --mobile-audit to report without failing
+                                    #   --account-only for just the accounts pass
+db/run_local_tests.sh               # the SQL migration (applied twice) + db/test_rls.sql on a throwaway local Postgres (no Neon)
 ```
+
+The smoke run's accounts pass (`accountPass`) covers:
+- **Blank config:** no Sign in button, no Pilot account section, and the Leaderboard shows "coming soon".
+- **Mock backend:** with `?backend=mock`, it plays a mission as a guest and signs in with Google through the real buttons. It checks the generated pseudonym (not the provider name or email), then re-rolls it, switches to the real name and back, and hides from and rejoins the board.
+- **Sync and restore:** it finishes a second world (the cloud save's `rev` must go up), reloads (session and name must be restored), and signs out keeping the device's progress. Then it views the board as a guest.
+- **Layout:** phone checks of the map button, the Leaderboard and Settings, both signed in and as a guest. The top bar must show no overlaps or wrapped labels at 12 widths, from 1920 to 601 px.
+- **Network:** the run fails if any request leaves the machine (no Neon, no CDN; Google hosts stay blocked and counted separately).
 
 `validate_questions.mjs` checks:
 - unique ids
@@ -295,8 +402,16 @@ js/starfield.js fx.js parallax canvas starfield, warp, danger tint; particles, s
 js/art.js             hand-drawn SVG planets, ship, commander portraits, icons
 js/diagram.js charts.js  network diagrams; radar/line/bar charts
 js/game.js main.js    game controller and boot
-js/analytics-config.js  GA_MEASUREMENT_ID: the published site's GA4 Measurement ID (forks: replace or blank it; empty = analytics off)
+js/analytics-config.js  GA_MEASUREMENT_ID: the published site's GA4 stream (blank = analytics off)
 js/analytics.js       GA4 usage events (no personal data): track(name, params), privacy checks, Consent Mode, one clean page_view
+js/backend-config.js  accounts: the Neon Auth URL + Data API URL (public values; blank = accounts hidden)
+js/backend/           adapter selection + contract + score clamps (backend.js), Neon adapter (neon.js), local fake (mock.js)
+js/account.js         sign-in state, session restore, cloud-save sync + merge at session boundaries, profile, leaderboard cache
+js/account-ui.js      top-bar Pilot ID button, Settings → Pilot account panel, sign-out / delete / download, privacy note
+js/leaderboard.js     Leaderboard screen (top 50 + your rank, the Show me toggle, coming-soon / guest states)
+js/identity.js        space pseudonyms (curated word lists) and the public-name rules
+db/                   Neon SQL: migrations/001_init.sql (tables, RLS, RPCs), test_rls.sql, local test harness, README
+privacy.html          privacy note (accounts, leaderboard, export / delete, processors)
 tests/                validator, unit tests, headless smoke test (+ google_hosts.mjs request classifier), figures.html (concept figure gallery)
 source/networking_facts.md  the docs-checked facts behind the question bank
 screenshots/          README images (the smoke test writes all its shots here; extras are gitignored); mobile/ = phone set
@@ -305,7 +420,52 @@ MOBILE_AUDIT.md       phone audit: what was wrong before the mobile pass and wha
 
 ## Privacy
 
-The published game can collect usage stats with Google Analytics 4 (GA4), to see which worlds, topics and journeys people play and where they get stuck. No personal data from the game is sent. Nothing is collected unless all of these are true:
+The game handles two kinds of data, each covered below: **optional accounts** (sign-in, cloud save, leaderboard; only for players who sign in) and **anonymous usage stats** (Google Analytics; everyone, unless switched off, blocked by GPC/DNT, or declined in the EU/UK prompt). They are never linked.
+
+The short version for players is [`privacy.html`](privacy.html), published at https://kritisen.github.io/brickonaut-networking-academy/privacy.html (linked from the usage-stats card, *Settings → Pilot account* and the Leaderboard). The game also shows an in-game **Privacy** note.
+
+### Accounts, cloud save and the leaderboard
+
+Everything below applies only once the backend is configured (see [Accounts](#accounts)) and only to players who sign in. Guests keep everything on their device. The only account requests a guest's browser makes are the session check at load and the leaderboard request when that screen opens (answered `401` today); neither carries game data.
+
+**What's stored for a signed-in player:**
+- **Account:** the account id, plus the name and email the provider (Google today; GitHub once enabled) shares. Neon Auth keeps these to sign the player in. The email is never shown in the game, never published, and never copied into game data.
+- **Cloud save:** one snapshot of the save, the same JSON as *Export JSON*, plus the per-device ledger (keyed by random browser ids that identify nothing else).
+- **Public profile:** the generated pseudonym, the *Show me on the leaderboard* choice, and the provider name **only while** the player chooses to show it.
+- **Leaderboard entry:** XP, stars, worlds, answers and journeys, all derived by the server from the stored save. Answers and journeys exist only for the server's plausibility clamps and are never shown.
+
+**What other players see:** only the public name, XP, stars and worlds, and only while *Show me on the leaderboard* is on. It's on by default, under the pseudonym, and can be turned off in one tap. `app.leaderboard()` returns those fields and nothing else.
+
+**Export and delete:**
+- *Download my data* (`app.export_my_data()`) returns what the game's database holds for the account:
+  - the Neon Auth user record (without the avatar URL)
+  - linked providers (provider and date, no OAuth tokens)
+  - session metadata (never the session token)
+  - the profile, the cloud save and the leaderboard entry
+
+  It does not include data held by Google or GitHub, or Neon's restore history.
+- *Delete account* removes the account, the cloud save, the profile and the leaderboard entry (`app.delete_my_account()`).
+- Deleted data can remain in Neon's point-in-time-restore history for the project's restore window.
+- Signing out keeps this device's progress unless the player ticks *Also clear this device*.
+
+**Processor:** Neon (Postgres, Neon Auth) stores the account data in its **US East** region (`aws-us-east-2`), as named in `privacy.html` and the in-game privacy note. Google (and GitHub once enabled) act only as identity providers.
+
+**No analytics link:** account data is never sent to analytics. No user id, name or email goes to Google Analytics, and signing in changes nothing about which events are sent.
+
+**Tokens on this device (threat model):**
+- **The Data API JWT** (about 15 minutes) lives **in memory only**. It's refetched 60 s before it expires and dropped on any 401/403.
+- **A bearer session token** is kept in `localStorage` (`bna.v2.auth.bearer`) only if Neon Auth hands one out instead of a cookie (Phase 0 decides which). It has to live there so the session survives reloads. It's deleted on sign-out, on account deletion and on any 401, from either the auth service or the Data API; the player is then cleanly signed out. A Data API 403 only drops the JWT. The adapter keeps nothing longer-lived than that.
+- **The risk:** anything in `localStorage` (or a non-`HttpOnly` token) is readable by script on this origin, so **an XSS bug means session theft**. The mitigations:
+  - the only third-party script is Google's analytics tag (`gtag.js`), loaded only while usage stats are allowed (see below); with them off, or before an EU/UK player answers, no third-party script runs
+  - every player-supplied name is escaped and never inserted as HTML
+  - the backend accepts only the narrow RPC functions above, so a stolen session can at worst change or delete that one player's own data
+  - a Content-Security-Policy `<meta>` is the next hardening step (PLAN.md Phase 3)
+
+  Also note that `kritisen.github.io` is shared by every repository Pages site of the account. All of them are one origin and share this storage.
+
+### Usage stats (Google Analytics)
+
+The published game can collect usage stats with Google Analytics 4 (GA4), to see which worlds, topics and journeys people play and where they get stuck. No personal data from the game is sent, and accounts are never linked to it. Nothing is collected unless all of these are true:
 
 - a Measurement ID is set in `js/analytics-config.js`. The published site's id (`G-KP2BVV7B7M`, a public identifier) is set there. An empty id turns analytics off completely: no Google script, no requests.
 - the page is served over http(s). Opening `index.html` from disk (`file://`) never sends anything.
@@ -338,7 +498,7 @@ If an ad blocker or a network failure stops the Google script, the game carries 
 
 <img src="screenshots/45-consent-prompt.jpg" alt="Title screen with a small card at the bottom left: Share anonymous usage stats? Helps improve the game. No personal data from the game is sent. Details, No, Yes" width="560"> <img src="screenshots/mobile/11-consent-prompt.jpg" alt="The same card across the bottom of a phone's title screen, below Begin training" width="200">
 
-If your browser's time zone is in the EU/EEA, the UK or Switzerland, a small card at the bottom of the title screen asks *Share anonymous usage stats?* with **Yes**, **No** and **Details** (this section). Until you answer, nothing is loaded or sent: no Google script, no cookies, no events, not even the page view. **Yes** tells Google analytics storage is granted and then sends the one page view; **No** sends nothing. Your answer is saved with your progress (and in exported saves), so you're asked once. *Settings → Share anonymous usage stats* shows the same answer and changes it at any time. Saves from before the prompt that had the switch turned off count as a No.
+If your browser's time zone is in the EU/EEA, the UK or Switzerland, a small card at the bottom of the title screen asks *Share anonymous usage stats?* with **Yes**, **No** and **Details** (`privacy.html`). Until you answer, nothing is loaded or sent: no Google script, no cookies, no events, not even the page view. **Yes** tells Google analytics storage is granted and then sends the one page view; **No** sends nothing. Your answer is saved with your progress (and in exported saves), so you're asked once. *Settings → Share anonymous usage stats* shows the same answer and changes it at any time. Saves from before the prompt that had the switch turned off count as a No.
 
 The card is not a blocking pop-up. It shows on the title screen, and on wider screens also on the galaxy map; it never shows during a mission, over a dialog, or (on phones) over the map's mission card. It's never shown when analytics is off anyway (no id, `file://`, Global Privacy Control or Do Not Track).
 

@@ -10,8 +10,9 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, dirname, normalize, extname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { mobilePass, mobileAudioPass, consentMobilePass, CONSENT_COVERS } from './mobile_checks.mjs';
+import { mobilePass, mobileAudioPass, consentMobilePass, accountMobilePass, CONSENT_COVERS } from './mobile_checks.mjs';
 import { isGoogleUrl, GOOGLE_BLOCK_PATTERNS } from './google_hosts.mjs';
+import { isNeonUrl, NEON_BLOCK_PATTERNS, FORCE_BLANK_BACKEND } from './neon_hosts.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -26,6 +27,7 @@ const ONLY = onlyArg >= 0 ? args[onlyArg + 1].split(',') : null;
 const MOBILE_AUDIT = args.includes('--mobile-audit');
 const MOBILE_ONLY = MOBILE_AUDIT || args.includes('--mobile-only');
 const CONSENT_ONLY = args.includes('--consent-only');   // only the EU/UK usage-stats prompt pass (consentPass)
+const ACCOUNT_ONLY = args.includes('--account-only');   // only the v2 accounts pass (accountPass: blank config + ?backend=mock)
 let VW = 1440;
 const PORT = 9300 + Math.floor(Math.random() * 500);
 const shotDir = join(root, 'screenshots');
@@ -57,6 +59,15 @@ function onGoogleRequest(p) {
   googleIds.set(p.requestId, rec);
   if (googleProbe) googleProbe.set(p.requestId, rec); else googleRequests.push(rec.url);
 }
+// v2 accounts: with the blank backend config and with ?backend=mock nothing may leave the machine. Every request
+// that is not file:, data:, the local test server or a (blocked, separately checked) Google host is recorded here,
+// and the run fails if there is even one (so a Neon call, or any CDN, can't sneak in).
+// js/backend-config.js holds the live Neon project's URLs, so every document gets FORCE_BLANK_BACKEND first (the
+// config stays blank whatever the file says), Neon hosts are blocked at the network layer like Google's, and any
+// attempted Neon request is collected in neonRequests and fails the run.
+const externalRequests = [];
+const neonRequests = [];
+const isLocal = (url) => /^(file|data|about|blob|chrome|devtools|chrome-extension):/.test(url) || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(url);
 let ws, msgId = 0;
 const pending = new Map();
 
@@ -75,6 +86,8 @@ async function connect() {
           else if (m.method === 'Runtime.exceptionThrown') problems.push('exception: ' + (m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text));
           else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') problems.push('log: ' + m.params.entry.text + ' ' + (m.params.entry.url || ''));
           else if (m.method === 'Network.requestWillBeSent' && isGoogle(m.params.request.url)) onGoogleRequest(m.params);
+          else if (m.method === 'Network.requestWillBeSent' && isNeonUrl(m.params.request.url)) { neonRequests.push(m.params.request.url); externalRequests.push(m.params.request.url); }
+          else if (m.method === 'Network.requestWillBeSent' && !isLocal(m.params.request.url)) externalRequests.push(m.params.request.url);
           else if (m.method === 'Network.loadingFailed' && googleIds.has(m.params.requestId)) googleIds.get(m.params.requestId).blocked = m.params.blockedReason || m.params.errorText || 'failed';
           else if (m.method === 'Network.responseReceived' && googleIds.has(m.params.requestId)) googleIds.get(m.params.requestId).reached = true;
         };
@@ -416,7 +429,7 @@ const CONSENT_ID = 'G-TEST12345';
 const CONSENT_STATE = `(() => { const c = document.getElementById('consent'), dl = window.dataLayer ? [...window.dataLayer].map((a) => [...a]) : null;
   return { shown: !c.hidden && c.getClientRects().length > 0, status: ONA.analytics.status(), wanted: ONA.analytics.wanted(),
     consent: ONA.store.state.settings.analyticsConsent, analytics: ONA.store.state.settings.analytics,
-    saved: ((JSON.parse(localStorage.getItem('ona.progress.v1') || '{}').settings) || {}).analyticsConsent ?? null,
+    saved: ((JSON.parse(localStorage.getItem(ONA.store.KEY) || '{}').settings) || {}).analyticsConsent ?? null,
     screen: ONA.game.screen, tz: Intl.DateTimeFormat().resolvedOptions().timeZone, bodyClass: document.body.classList.contains('consent-on'),
     active: document.activeElement ? (document.activeElement.id || document.activeElement.className || document.activeElement.tagName) : null,
     inCard: c.contains(document.activeElement),
@@ -450,7 +463,7 @@ async function consentPass(H) {
         sizes: [...c.querySelectorAll('button, a')].map((n) => { const r = n.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; }),
         text: c.textContent.replace(/\\s+/g, ' ').trim() }; })()`);
     if (a11y.label !== 'Share anonymous usage stats?' || a11y.desc !== 'Helps improve the game. No personal data from the game is sent.' || a11y.modal || a11y.tag !== 'ASIDE' ||
-      a11y.href !== 'https://github.com/kritisen/brickonaut-networking-academy#privacy' || a11y.target !== '_blank' || !/noopener/.test(a11y.rel) || !a11y.outsideApp ||
+      a11y.href !== url + 'privacy.html' || a11y.target !== '_blank' || !/noopener/.test(a11y.rel) || !a11y.outsideApp ||
       a11y.sizes.length !== 3 || a11y.sizes.some(([w, h]) => w < 44 || h < 44)) fail('card markup / a11y wrong', a11y);
     const cov = await covers(['#btn-begin', '.title-copy', '.title-foot > span']);
     if (cov.length) fail('card covers the title: ' + cov.join(', '));
@@ -549,7 +562,8 @@ async function consentPass(H) {
     await send('Page.navigate', { url: pathToFileURL(join(root, 'index.html')).href }); await waitFor(title); await sleep(500);
     await evaluate(`ONA.store.setting('analyticsConsent', null); true`); await reload();
     st = await evaluate(CONSENT_STATE);
-    if (st.tz !== 'Europe/Berlin' || st.shown || st.status !== 'file' || st.wanted || st.gtag || st.order || st.bodyClass)
+    // file:// loads the shipped config: with v2's blank id the status is 'no-id' (checked before the protocol)
+    if (st.tz !== 'Europe/Berlin' || st.shown || st.status !== (SHIPPED_ID ? 'file' : 'no-id') || st.wanted || st.gtag || st.order || st.bodyClass)
       fail('Europe/Berlin over file://: no card, nothing loaded', st);
     report.inactive.file = st.status;
     if (googleProbe.size !== beforeOff) fail('GPC / DNT / file:// made Google requests');
@@ -565,10 +579,166 @@ async function consentPass(H) {
   }
 }
 
+// v2 accounts. (1) Blank config (forced by FORCE_BLANK_BACKEND: the shipped file now holds the live Neon URLs): no Sign in button, no account section in Settings, the
+// Leaderboard shows "coming soon", and no request leaves the machine (externalRequests). (2) ?backend=mock: play a
+// mission as a guest, sign in with Google through the real buttons, get a generated pseudonym (never the provider
+// name or email), re-roll it, switch to the real name and back, hide from / rejoin the leaderboard, see the board
+// with "you" on it, finish another world (cloud save rev goes up), reload (the session and the public name are
+// restored), check phones, then sign out keeping this device's progress and view the board as a guest.
+const ACC = `(() => { const a = ONA.account.state(), db = JSON.parse(localStorage.getItem('bna.v2.mock.db') || '{}');
+  const save = db.saves && db.saves['mock-google-1'];
+  return { enabled: a.enabled, kind: a.kind, status: a.status, user: a.user && a.user.id, name: a.publicName, show: a.profile && a.profile.showOnLeaderboard,
+    dirty: a.dirty, rev: save ? save.rev : 0, cloudXp: save ? save.state.xp : null, xp: ONA.store.state.xp,
+    btn: (() => { const b = document.getElementById('tb-account'); return b ? { hidden: b.hidden, shown: b.getClientRects().length > 0, label: b.getAttribute('aria-label'), signedIn: b.classList.contains('signed-in') } : null; })(),
+    // the mock providers' emails are ada.lovelace@ / grace.hopper@example.com (questions mention example.com itself)
+    email: /@example\\.com/.test(document.body.innerHTML + document.title) ||
+      Object.keys(localStorage).some((k) => k !== 'bna.v2.mock.db' && /@example\\.com/.test(localStorage.getItem(k))) }; })()`;
+const PSEUDO = /^(Cadet|Ensign|Lieutenant|Commander|Captain|Navigator|Pilot|Admiral|Major|Specialist) [A-Z][A-Za-z]+([ -][A-Z0-9][A-Za-z0-9]*)$/;
+// The top bar gained a Leaderboard button (and, with a backend, the Pilot ID button): at every width from big
+// desktop down to just above the phone layout, nothing in it may overlap, wrap onto two lines or spill out.
+const TOPBAR_WIDTHS = [1920, 1600, 1440, 1366, 1280, 1181, 1100, 1024, 901, 800, 701, 601];
+const TOPBAR = `(() => {
+  const bar = document.getElementById('topbar').getBoundingClientRect();
+  const shown = (n) => n.getClientRects().length > 0 && getComputedStyle(n).visibility !== 'hidden' && !n.closest('[hidden]');
+  const items = [...document.querySelectorAll('#topbar .brand-mark, #topbar .brand b, #topbar .rank, #topbar .tb-stars, #topbar .nav-btn, #topbar .icon-btn')].filter(shown);
+  const label = (n) => (n.id ? '#' + n.id : '') + '.' + String(n.className.baseVal ?? n.className).split(' ')[0] + (n.textContent.trim() ? ' "' + n.textContent.trim().slice(0, 14) + '"' : '');
+  const out = { overlap: [], wrapped: [], outside: [] };
+  items.forEach((a, i) => {
+    const r = a.getBoundingClientRect();
+    if (r.right > bar.right + 1 || r.left < bar.left - 1) out.outside.push(label(a));
+    items.slice(i + 1).forEach((b) => { if (a.contains(b) || b.contains(a)) return; const q = b.getBoundingClientRect();
+      if (Math.min(r.right, q.right) - Math.max(r.left, q.left) > 1 && Math.min(r.bottom, q.bottom) - Math.max(r.top, q.top) > 1) out.overlap.push(label(a) + ' x ' + label(b)); });
+    if (a.matches('.nav-btn, .brand b')) {          // a label on two lines: its text (not the icon) has rects on two rows
+      const tops = new Set();
+      const walk = document.createTreeWalker(a, NodeFilter.SHOW_TEXT);
+      // the Repair Bay count badge is positioned on the corner on purpose: it is not part of the label
+      for (let t = walk.nextNode(); t; t = walk.nextNode()) { if (!t.textContent.trim() || !shown(t.parentElement) || t.parentElement.closest('.badge')) continue;
+        const g = document.createRange(); g.selectNodeContents(t); [...g.getClientRects()].filter((x) => x.width > 1).forEach((x) => tops.add(Math.round(x.top))); }
+      if (tops.size > 1) out.wrapped.push(label(a));
+    }
+  });
+  return out; })()`;
+async function topbarCheck(tag) {
+  const bad = {};
+  for (const w of TOPBAR_WIDTHS) {
+    await viewport(w, 900); await sleep(150);
+    const t = await evaluate(TOPBAR);
+    if (t.overlap.length || t.wrapped.length || t.outside.length) bad[w] = t;
+  }
+  if (Object.keys(bad).length) problems.push('top bar (' + tag + ') crowded: ' + JSON.stringify(bad));
+  await viewport(1440, 900);
+  return TOPBAR_WIDTHS.length - Object.keys(bad).length;
+}
+async function accountPass(H) {
+  const fail = (m, st) => problems.push('accounts: ' + m + (st ? ' ' + JSON.stringify(st) : ''));
+  const page = pathToFileURL(join(root, 'index.html')).href;
+  const report = {};
+  await viewport(1440, 900);
+  // (1) blank config
+  await send('Page.navigate', { url: page });
+  await waitFor(`!!(window.ONA && ONA.game && ONA.game.screen === 'title')`); await sleep(500);
+  await key('Enter'); await waitFor(`ONA.game.screen === 'map'`); await sleep(400);
+  const blank = await evaluate(ACC);
+  if (blank.enabled || blank.kind || !blank.btn || !blank.btn.hidden || blank.btn.shown) fail('blank config must hide the account feature', blank);
+  await evaluate(`document.querySelector('#topbar .settings-btn').click(); true`); await waitFor('ONA.game.modalOpen');
+  if (await evaluate(`!!document.getElementById('acct-panel')`)) fail('blank config: Settings must not show the Pilot account section');
+  await evaluate(`ONA.game.closeModal(); true`);
+  await clickAt('#topbar .lb-nav'); await waitFor(`ONA.game.screen === 'leaderboard'`); await sleep(400);
+  const soon = await evaluate(`({ soon: !!document.querySelector('#screen-leaderboard .lb-soon'), text: document.querySelector('#screen-leaderboard').textContent.replace(/\\s+/g, ' '),
+    signin: document.querySelectorAll('#screen-leaderboard [data-signin]').length, current: document.querySelector('#topbar .lb-nav').classList.contains('current') })`);
+  if (!soon.soon || !/Coming soon/.test(soon.text) || soon.signin || !soon.current) fail('blank config: leaderboard should show "coming soon" (no sign-in buttons)', soon);
+  await shot('46-leaderboard-coming-soon');
+  report.blank = { enabled: blank.enabled, leaderboard: 'coming soon', topbarWidthsOk: await topbarCheck('blank config') };
+
+  // (2) ?backend=mock, fresh device
+  await send('Page.navigate', { url: page + '?backend=mock' });
+  await waitFor(`!!(window.ONA && ONA.game && ONA.game.screen === 'title')`);
+  await evaluate(`Object.keys(localStorage).filter((k) => /^bna\\.v2\\./.test(k)).forEach((k) => localStorage.removeItem(k)); true`);
+  await send('Page.reload'); await waitFor(`!!(window.ONA && ONA.game && ONA.game.screen === 'title') && ONA.account.state().status === 'guest'`); await sleep(400);
+  await key('Enter'); await waitFor(`ONA.game.screen === 'map'`);
+  await evaluate(`ONA.game.startRun(ONA.util.level(1), 'mission'); true`);
+  await playRun({ accuracy: 1 }); await waitFor(`ONA.game.screen === 'debrief'`);
+  const guest = await evaluate(ACC);
+  if (guest.status !== 'guest' || guest.user || !guest.btn.shown || guest.btn.label !== 'Sign in' || guest.rev) fail('mock guest: Sign in button, no cloud save', guest);
+  await evaluate(`ONA.game.show('map'); true`); await sleep(300);
+  await clickAt('#tb-account'); await waitFor(`ONA.game.modalOpen && !!document.querySelector('#modal [data-signin="google"]')`);
+  await shot('47-sign-in');
+  await clickAt('#modal [data-signin="google"]');
+  await waitFor(`!!ONA.account.state().user && ONA.account.state().status === 'synced' && !!document.getElementById('acct-name')`);
+  const signed = await evaluate(ACC);
+  const shownName = await evaluate(`document.getElementById('acct-name').textContent`);
+  if (!PSEUDO.test(signed.name) || shownName !== signed.name || signed.show !== true) fail('first sign-in: generated pseudonym, on the board by default', { signed, shownName });
+  if (/Ada|Lovelace/.test(shownName) || signed.email) fail('first sign-in must not show the provider name or any email', signed);
+  if (signed.rev !== 1 || signed.cloudXp !== guest.xp || signed.dirty) fail('first sign-in should upload this device\'s progress (cloud was empty)', { guest, signed });
+  if (!signed.btn.signedIn || !/^Pilot ID: /.test(signed.btn.label)) fail('top-bar button should become Pilot ID', signed.btn);
+  await shot('48-welcome-pseudonym');
+  // re-roll, real name, back to the pseudonym
+  await clickAt('#acct-reroll'); await waitFor(`ONA.account.state().publicName !== ${JSON.stringify(signed.name)}`);
+  const rerolled = await evaluate(`({ name: ONA.account.state().publicName, shown: document.getElementById('acct-name').textContent })`);
+  if (!PSEUDO.test(rerolled.name) || rerolled.shown !== rerolled.name) fail('re-roll should show a new pseudonym', rerolled);
+  await clickAt('#modal [data-name-mode="real"]'); await waitFor(`ONA.account.state().publicName === 'Ada Lovelace'`);
+  if ((await evaluate(`document.getElementById('acct-name').textContent`)) !== 'Ada Lovelace') fail('real name option should show the provider name');
+  await clickAt('#modal [data-name-mode="pseudonym"]'); await waitFor(`ONA.account.state().publicName === ${JSON.stringify(rerolled.name)}`);
+  // hide from the board, then rejoin
+  await clickAt('#acct-show'); await waitFor(`ONA.account.state().profile.showOnLeaderboard === false`);
+  await evaluate(`ONA.game.closeModal(); true`);
+  await clickAt('#topbar .lb-nav'); await waitFor(`ONA.game.screen === 'leaderboard' && !!document.querySelector('#screen-leaderboard .lb-list')`); await sleep(300);
+  const hidden = await evaluate(`({ me: document.querySelectorAll('#screen-leaderboard .lb-row.me').length, toggle: document.getElementById('lb-show') && document.getElementById('lb-show').checked,
+    stats: (document.querySelector('.lb-me-stats') || {}).textContent })`);
+  if (hidden.me || hidden.toggle !== false || !/Hidden/.test(hidden.stats)) fail('hidden pilot must not be listed; toggle off', hidden);
+  await clickAt('#lb-show'); await waitFor(`!!document.querySelector('#screen-leaderboard .lb-row.me')`, 8000);
+  const board = await evaluate(`(() => { const me = document.querySelector('#screen-leaderboard .lb-row.me');
+    return { rows: document.querySelectorAll('#screen-leaderboard .lb-row').length, meName: me.querySelector('.lb-name').childNodes[0].textContent.trim(),
+      meXp: me.querySelector('.lb-xp').textContent, stats: document.querySelector('.lb-me-stats').textContent, toggle: document.getElementById('lb-show').checked,
+      mock: !!document.querySelector('.lb-mock'), text: document.getElementById('screen-leaderboard').textContent }; })()`);
+  if (board.meName !== rerolled.name || !board.toggle || board.rows < 9 || !/^#\d+ of \d+/.test(board.stats) || !board.mock) fail('leaderboard should list "you" under the pseudonym', board);
+  if (/Ada|Lovelace|example\.com|mock-google/.test(board.text)) fail('leaderboard leaks the real name / email / id', board.stats);
+  await shot('49-leaderboard');
+  // a second world finished → the cloud save moves on (session boundary)
+  const before = await evaluate(ACC);
+  await evaluate(`ONA.game.startRun(ONA.util.level(2), 'mission'); true`);
+  await playRun({ accuracy: 1 }); await waitFor(`ONA.game.screen === 'debrief'`);
+  await waitFor(`ONA.account.state().status === 'synced' && !ONA.account.state().dirty && JSON.parse(localStorage.getItem('bna.v2.mock.db')).saves['mock-google-1'].rev > ${before.rev}`);
+  const after = await evaluate(ACC);
+  if (after.cloudXp !== after.xp || after.xp <= before.xp) fail('world finished: cloud save should hold the new XP', { before, after });
+  // reload: session restore
+  await send('Page.reload');
+  await waitFor(`!!(window.ONA && ONA.game && ONA.game.screen === 'title') && ONA.account.state().status === 'synced'`);
+  const restored = await evaluate(ACC);
+  if (restored.user !== 'mock-google-1' || restored.name !== rerolled.name || !restored.btn.signedIn || restored.xp !== after.xp) fail('reload should restore the session and public name', restored);
+  await key('Enter'); await waitFor(`ONA.game.screen === 'map'`);
+  await evaluate(`document.querySelector('#topbar .settings-btn').click(); true`); await waitFor(`ONA.game.modalOpen && !!document.getElementById('acct-name')`);
+  if ((await evaluate(`document.getElementById('acct-name').textContent`)) !== rerolled.name) fail('Settings → Pilot account should show the restored name');
+  await shot('50-settings-pilot-account');
+  await evaluate(`ONA.game.closeModal(); true`);
+  report.signedIn = { name: restored.name, rev: restored.rev, xp: restored.xp, topbarWidthsOk: await topbarCheck('signed in, Pilot ID button') };
+  // phones, signed in
+  report.phones = Object.keys(await accountMobilePass(H, { tag: 'signed-in' })).length;
+  await viewport(1440, 900);
+  // sign out, keep this device
+  await clickAt('#tb-account'); await waitFor(`ONA.game.modalOpen && !!document.getElementById('acct-signout')`);
+  await clickAt('#acct-signout'); await waitFor(`!!document.getElementById('so-go')`);
+  if (await evaluate(`document.getElementById('so-clear').checked`)) fail('"Also clear this device" must be off by default');
+  await clickAt('#so-go'); await waitFor(`!ONA.account.state().user && !ONA.game.modalOpen`);
+  const out = await evaluate(ACC);
+  if (out.xp !== restored.xp || out.btn.label !== 'Sign in') fail('sign-out should keep this device\'s progress', out);
+  await clickAt('#topbar .lb-nav'); await waitFor(`ONA.game.screen === 'leaderboard' && !!document.querySelector('#screen-leaderboard .lb-guest [data-signin]')`);
+  const gv = await evaluate(`({ me: document.querySelectorAll('.lb-row.me').length, rows: document.querySelectorAll('.lb-row').length })`);
+  if (gv.me || gv.rows < 9) fail('guest view: board without "you", with the sign-in prompt', gv);
+  report.phonesGuest = Object.keys(await accountMobilePass(H, { tag: 'guest' })).length;
+  await shot('51-leaderboard-guest');
+  await viewport(1440, 900);
+  // leave a clean, blank-config page for the passes after this one
+  await evaluate(`Object.keys(localStorage).filter((k) => /^bna\\.v2\\.(mock|account|progress)/.test(k)).forEach((k) => localStorage.removeItem(k)); true`);
+  await send('Page.navigate', { url: page }); await waitFor(`!!(window.ONA && ONA.game && ONA.game.screen === 'title')`);
+  return report;
+}
+
 try {
   await connect();
   await send('Runtime.enable'); await send('Log.enable'); await send('Page.enable');
-  await send('Network.enable'); await send('Network.setBlockedURLs', { urls: GOOGLE_BLOCK_PATTERNS });
+  await send('Network.enable'); await send('Network.setBlockedURLs', { urls: GOOGLE_BLOCK_PATTERNS.concat(NEON_BLOCK_PATTERNS) });
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: FORCE_BLANK_BACKEND });
   // Keep the headless page focused + visible: a CDP-dispatched Escape can otherwise flip document.hidden,
   // which (correctly) suspends audio and throttles timers, and would make focus/timing checks flaky.
   await send('Emulation.setFocusEmulationEnabled', { enabled: true });
@@ -578,6 +748,12 @@ try {
   const url = pathToFileURL(join(root, 'index.html')).href;
   await send('Page.navigate', { url });
   await waitFor(`!!(window.ONA && ONA.game && ONA.game.screen === 'title')`);
+  // the live config was loaded and overridden: BACKEND_CONFIG is blank, the shipped one points at Neon (https only)
+  const cfgProbe = await evaluate(`({ blank: !BACKEND_CONFIG.neonAuthUrl && !BACKEND_CONFIG.dataApiUrl, kind: ONA.account.state().kind || null,
+    shipped: window.__shippedBackendConfig ? [window.__shippedBackendConfig.neonAuthUrl, window.__shippedBackendConfig.dataApiUrl] : null })`);
+  if (!cfgProbe.blank || cfgProbe.kind || !cfgProbe.shipped) problems.push('tests must force a blank backend config over the loaded js/backend-config.js: ' + JSON.stringify(cfgProbe));
+  if (cfgProbe.shipped && cfgProbe.shipped.some((u) => u && !(u.startsWith('https://') && isNeonUrl(u)))) problems.push('shipped backend config is not https Neon: ' + JSON.stringify(cfgProbe.shipped));
+  console.log('Backend config in tests:', JSON.stringify({ forcedBlank: cfgProbe.blank, kind: cfgProbe.kind, shippedNeon: !!(cfgProbe.shipped && cfgProbe.shipped.every(Boolean)) }));
   // deterministic visuals for screenshots
   await evaluate(`localStorage.clear(); Math.random; true`);
   await send('Page.reload'); await waitFor(`!!(window.ONA && ONA.game && ONA.game.screen === 'title')`);
@@ -599,8 +775,9 @@ try {
     console.log('Mobile pass:', Object.keys(rep).length, 'screen checks');
     if (!MOBILE_AUDIT) console.log('Mobile audio (taps, plus labelled keyboard-N checks):', JSON.stringify(await mobileAudioPass(H)));
   }
+  if (ACCOUNT_ONLY) console.log('Accounts:', JSON.stringify(await accountPass(H)));
   full: {
-  if (MOBILE_ONLY || CONSENT_ONLY) break full;
+  if (MOBILE_ONLY || CONSENT_ONLY || ACCOUNT_ONLY) break full;
   await shot('01-title');
   // Autoplay rules: no AudioContext may exist before the first user gesture.
   const preGesture = await evaluate(AUDIO_STATE);
@@ -643,7 +820,7 @@ try {
   await key('m'); await sleep(500);
   const m2 = await evaluate(AUDIO_STATE);
   if (m2.muted || !m2.playing || m2.masterGain < 0.99) problems.push('M did not restore sound: ' + JSON.stringify(m2));
-  const persisted = await evaluate(`(() => { const s = JSON.parse(localStorage.getItem('ona.progress.v1')).settings; return { music: s.music, sfx: s.sfx, muted: s.muted, musicVol: s.musicVol }; })()`);
+  const persisted = await evaluate(`(() => { const s = JSON.parse(localStorage.getItem(ONA.store.KEY)).settings; return { music: s.music, sfx: s.sfx, muted: s.muted, musicVol: s.musicVol }; })()`);
   if (!persisted.music || persisted.muted || typeof persisted.musicVol !== 'number') problems.push('audio settings not persisted: ' + JSON.stringify(persisted));
 
   // Hidden tab: fade out + suspend; visible again: resume + music back
@@ -1065,14 +1242,14 @@ try {
     r.value = 20; r.dispatchEvent(new Event('input', { bubbles: true })); r.dispatchEvent(new Event('change', { bubbles: true }));
     setTimeout(() => res({ setting: ONA.store.state.settings.musicVol, label: document.getElementById('set-music-vol-out').textContent,
       gain: +ONA.audio.musicBus.gain.value.toFixed(3), expect: ONA.audio.levels(ONA.store.state.settings).music,
-      saved: JSON.parse(localStorage.getItem('ona.progress.v1')).settings.musicVol, sfxSwitch: !!document.getElementById('set-sfx') }), 600);
+      saved: JSON.parse(localStorage.getItem(ONA.store.KEY)).settings.musicVol, sfxSwitch: !!document.getElementById('set-sfx') }), 600);
   })`);
   if (vol.setting !== 0.2 || vol.label !== '20%' || Math.abs(vol.gain - vol.expect) > 0.01 || vol.saved !== 0.2 || !vol.sfxSwitch) problems.push('music volume slider wrong: ' + JSON.stringify(vol));
   await evaluate(`const r = document.getElementById('set-music-vol'); r.value = 50; r.dispatchEvent(new Event('input', { bubbles: true })); r.dispatchEvent(new Event('change', { bubbles: true })); true`);
   await shot('21-settings-audio');
   // Settings: "Share anonymous usage stats" defaults on, persists off, and back on (no Google request either way)
   const ga = await evaluate(`(() => {
-    const sw = document.getElementById('set-analytics'), saved = () => JSON.parse(localStorage.getItem('ona.progress.v1')).settings.analytics;
+    const sw = document.getElementById('set-analytics'), saved = () => JSON.parse(localStorage.getItem(ONA.store.KEY)).settings.analytics;
     const out = { exists: !!sw, label: sw && sw.closest('label') ? sw.closest('label').textContent.slice(0, 27) : '', initial: sw && sw.checked, status: ONA.analytics.status() };
     sw.click(); out.off = [ONA.store.state.settings.analytics, saved()];
     sw.click(); out.on = [ONA.store.state.settings.analytics, saved()];
@@ -1254,9 +1431,10 @@ try {
   const mob = await mobilePass(H);
   console.log('Mobile pass:', Object.keys(mob).length, 'screen checks');
   console.log('Mobile audio (taps, plus labelled keyboard-N checks):', JSON.stringify(await mobileAudioPass(H)));
+  console.log('Accounts:', JSON.stringify(await accountPass(H)));
   }
-  if (!CONSENT_ONLY) { await analyticsHttpPass(); await analyticsRealIdProbe(); }
-  if (CONSENT_ONLY || !MOBILE_ONLY) console.log('Mobile consent pass:', Object.keys(await consentPass(H)).length, 'screen checks');
+  if (!CONSENT_ONLY && !ACCOUNT_ONLY) { await analyticsHttpPass(); await analyticsRealIdProbe(); }
+  if ((CONSENT_ONLY || !MOBILE_ONLY) && !ACCOUNT_ONLY) console.log('Mobile consent pass:', Object.keys(await consentPass(H)).length, 'screen checks');
 } catch (e) {
   problems.push('driver: ' + e.message);
 } finally {
@@ -1267,6 +1445,10 @@ try {
 }
 
 if (googleRequests.length) problems.push('requests to Google analytics hosts (must be zero): ' + googleRequests.join(', '));
+if (neonRequests.length) problems.push('Neon requests attempted (must be zero; tests force a blank config): ' + [...new Set(neonRequests)].slice(0, 10).join(', '));
+console.log('Neon requests:', neonRequests.length);
+if (externalRequests.length) problems.push('requests that left the machine (must be zero; no Neon or CDN calls in tests): ' + [...new Set(externalRequests)].slice(0, 10).join(', '));
+console.log('External (non-local) requests:', externalRequests.length);
 console.log('Google analytics requests:', googleRequests.length);
 if (problems.length) {
   console.error('\nFAIL — ' + problems.length + ' problem(s):');

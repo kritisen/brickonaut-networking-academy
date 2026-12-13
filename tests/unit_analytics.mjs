@@ -15,7 +15,7 @@ const TEST_ID = 'G-TEST12345';
 // opts: { id, protocol, gpc, dnt, saved, mem, tz }   tz = the browser's IANA time zone (default: outside the EU/UK)
 function boot(opts = {}) {
   const mem = opts.mem || new Map();
-  if (opts.saved !== undefined) mem.set('ona.progress.v1', opts.saved);
+  if (opts.saved !== undefined) mem.set('bna.v2.progress', opts.saved);
   const scripts = [];
   const head = { appendChild: (n) => { scripts.push(n); return n; } };
   const sandbox = {
@@ -458,7 +458,8 @@ test('game wiring: the prompt card exists with Yes / No / Details and is hidden 
   assert.match(card[0], /No personal data from the game is sent\./);
   assert.match(card[0], /id="consent-yes"[^>]*>Yes</);
   assert.match(card[0], /id="consent-no"[^>]*>No</);
-  assert.match(card[0], /href="https:\/\/github\.com\/kritisen\/brickonaut-networking-academy#privacy"/);
+  // the details link is the site's own privacy page (privacy.html), which covers usage stats and accounts
+  assert.match(card[0], /href="privacy\.html"/);
   assert.ok(html.indexOf('id="consent"') > html.indexOf('</main>'), 'outside #app (never inert with the screens)');
   const game = readFileSync(join(root, 'js/game.js'), 'utf8');
   assert.match(game, /store\.setting\('analyticsConsent', yes \? 'granted' : 'denied'\)/);
