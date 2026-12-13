@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import vm from 'node:vm';
+import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { isNeonUrl, neonHost, NEON_BLOCK_PATTERNS } from './neon_hosts.mjs';
 
@@ -36,7 +37,7 @@ function boot({ ls = storage(), files = CORE.concat(ACCOUNT), config = { neonAut
   const fetches = [];
   const sandbox = {
     console, localStorage: ls, setTimeout, clearTimeout, Promise, JSON, Date, Math, URL,
-    location: { protocol: 'https:', host: 'kritisen.github.io', origin: 'https://kritisen.github.io', pathname: '/brickonaut-networking-academy-v2/', search, hash: '', assign() {} },
+    location: { protocol: 'https:', host: 'kritisen.github.io', origin: 'https://kritisen.github.io', pathname: '/brickonaut-networking-academy/', search, hash: '', assign() {} },
     history: { replaceState() {} },
     atob: (s) => Buffer.from(s, 'base64').toString('binary'),
     fetch: (url, opts) => { fetches.push({ url, opts }); if (fetch) return fetch(url, opts); return Promise.reject(new Error('no network in tests')); },
@@ -312,6 +313,64 @@ test('v1 import: skipped when v2 has its own save; an unreadable v1 save starts 
   const none = storage(); boot({ ls: none });
   assert.ok(!none.mem.has('bna.v2.importedV1'), 'no v1 save: no mark, nothing written');
 });
+
+// v2 now serves at v1's URL (same origin and path), so a returning v1 player's browser holds a save written by v1's
+// own store.js. Run that exact code (pinned at 94ffc9d, the last v1 release) to write the save, then start v2 on
+// the same localStorage: the whole save arrives once, intact, the v1 key is never touched, and the analytics
+// consent answer (and the usage-stats switch) carries over, so EU/UK players are not asked again.
+const V1_STORE_SHA = '94ffc9d';
+const v1StoreSource = () => execFileSync('git', ['show', V1_STORE_SHA + ':js/store.js'], { cwd: root, encoding: 'utf8' });
+function bootV1(ls, storeSrc) {
+  const sandbox = { console, localStorage: ls, setTimeout, clearTimeout, Promise, JSON, Date, Math, URL };
+  sandbox.window = sandbox; sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  for (const f of CORE) vm.runInContext(f === 'js/store.js' ? storeSrc : readFileSync(join(root, f), 'utf8'), sandbox, { filename: f });
+  const ONA = sandbox.ONA;
+  ONA.store.now = () => Date.UTC(2026, 10, 30, 9, 0, 0);
+  ONA.store.init();
+  return ONA;
+}
+for (const consent of ['denied', 'granted']) {
+  test(`v1 release save at the same URL: imported once without loss, v1 key untouched, consent '${consent}' kept`, () => {
+    const src = v1StoreSource();
+    assert.match(src, /var KEY = 'ona\.progress\.v1';/, 'pinned v1 store writes the v1 key');
+    const ls = storage();
+    const v1 = bootV1(ls, src);
+    const ids = v1.QUESTIONS.slice(0, 6).map((q) => q.id);
+    ids.forEach((id, i) => v1.store.recordAnswer(v1.util.qById(id), i % 3 ? 1 : 0, 1200 + i));
+    v1.store.levelRec(1).bestStars = 2; v1.store.levelRec(1).plays = 3;
+    v1.store.addSession({ id: 'run-1', ts: Date.UTC(2026, 10, 30), level: 1, score: 4, total: 6 });
+    v1.store.completeJourney(v1.JOURNEYS ? v1.JOURNEYS[0].id : 'dns', true);
+    v1.store.state.xp = 2468; v1.store.state.bestStreak = 5;
+    v1.store.setting('musicVol', 0.3); v1.store.setting('freeRoam', false);
+    v1.store.setting('analyticsConsent', consent);                // what the EU/UK prompt stores (js/game.js)
+    v1.store.save();
+    const raw = ls.mem.get('ona.progress.v1');
+    assert.ok(raw && !ls.mem.has('bna.v2.progress'), 'v1 wrote only its own key');
+    const v1State = JSON.parse(raw);
+    assert.equal(v1State.settings.analyticsConsent, consent);
+    const logFrom = ls.log.length;
+
+    const a = boot({ ls });
+    assert.equal(a.ONA.store.importedV1, true);
+    assert.deepEqual(plain(a.ONA.store.state), v1State, 'every field of the v1 save arrives unchanged');
+    assert.deepEqual(JSON.parse(ls.mem.get('bna.v2.progress')), v1State, 'and is written to v2\'s key');
+    assert.equal(a.ONA.store.state.settings.analyticsConsent, consent, 'consent answer preserved');
+    assert.equal(a.ONA.store.state.settings.analytics, consent === 'granted', 'usage-stats switch follows the answer');
+    assert.equal(a.ONA.store.state.xp, 2468);
+
+    // keeps playing in v2; restarting never re-imports (v2 has its own save now) and never touches v1's key
+    play(a.ONA, someIds(a.ONA, 2, 10));
+    const b = boot({ ls });
+    assert.equal(b.ONA.store.importedV1, false, 'imported only once');
+    assert.equal(b.ONA.store.state.xp, 2468 + 200, 'v2 progress kept on top of the import');
+    assert.equal(b.ONA.store.state.settings.analyticsConsent, consent);
+    assert.equal(ls.mem.get('ona.progress.v1'), raw, 'v1 save byte-identical');
+    assert.ok(!ls.log.slice(logFrom).some(([, k]) => k === 'ona.progress.v1'), 'v2 never writes or deletes the v1 key');
+    // the pinned v1 code still reads its own save from the same storage
+    assert.equal(bootV1(ls, src).store.state.xp, 2468);
+  });
+}
 
 // ------------------------------------------------------------------ blank config = guest-only, same as before
 test('blank config: accounts disabled, no listeners, no network, no hooks, Settings unchanged', async () => {

@@ -458,7 +458,7 @@ test('game wiring: the prompt card exists with Yes / No / Details and is hidden 
   assert.match(card[0], /No personal data from the game is sent\./);
   assert.match(card[0], /id="consent-yes"[^>]*>Yes</);
   assert.match(card[0], /id="consent-no"[^>]*>No</);
-  // v2's repo is private, so the details link is the site's own privacy page (privacy.html), not the README
+  // the details link is the site's own privacy page (privacy.html), which covers usage stats and accounts
   assert.match(card[0], /href="privacy\.html"/);
   assert.ok(html.indexOf('id="consent"') > html.indexOf('</main>'), 'outside #app (never inert with the screens)');
   const game = readFileSync(join(root, 'js/game.js'), 'utf8');

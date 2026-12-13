@@ -271,7 +271,7 @@
   function exportData() {
     if (!signedIn()) return Promise.reject(new Error('Not signed in'));
     return S.adapter.exportData().then(function (cloud) {
-      return { exportedAt: new Date().toISOString(), game: 'Brickonaut Networking Academy v2', account: cloud, thisDevice: store().state };
+      return { exportedAt: new Date().toISOString(), game: 'Brickonaut Networking Academy', account: cloud, thisDevice: store().state };
     });
   }
   // The local save stays (and stays marked as the deleted account's, so a later account never absorbs it).

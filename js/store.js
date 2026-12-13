@@ -1,11 +1,12 @@
 /* Progress persistence (localStorage), Leitner repair bay, session log, derived stats. */
 (function (ONA) {
   'use strict';
-  // v2 of the game is served from the same origin as v1 (kritisen.github.io), so both share one localStorage.
-  // v2 keeps its own keys (prefix 'bna.v2.'), and the first time it starts without a save of its own it copies the
+  // The game (with accounts, internally "v2") now serves at the URL where earlier releases ("v1") ran, so returning
+  // players' browsers hold the v1 save in this same localStorage. v2 keeps its own keys (prefix 'bna.v2.', keep these
+  // names: renaming them would orphan saves), and the first time it starts without a save of its own it copies the
   // v1 save ('ona.progress.v1', from the game's original name) once, read-only: v1's keys are never written or
-  // deleted, so v1 keeps working side by side. The save format itself is unchanged (`version` 1), so exported files
-  // move freely between v1 and v2. Imported save files are matched on `version`, not on the game name.
+  // deleted. The save format itself is unchanged (`version` 1), so exported files move freely between releases.
+  // Imported save files are matched on `version`, not on the game name.
   var KEY = 'bna.v2.progress';
   var V1_KEY = 'ona.progress.v1';
   var IMPORT_MARK = 'bna.v2.importedV1';          // set once the v1 save has been copied (or found unreadable)

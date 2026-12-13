@@ -1,4 +1,4 @@
-# Database: Neon Postgres for v2 accounts
+# Database: Neon Postgres for accounts
 
 The schema behind sign-in, cloud saves and the leaderboard. The browser talks to Neon directly: Neon Auth for sign-in, the Neon Data API for data. There's no server of our own and no secret in the frontend.
 

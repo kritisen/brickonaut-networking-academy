@@ -4,7 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
-  <title>Privacy · Brickonaut Networking Academy v2</title>
+  <title>Privacy · Brickonaut Networking Academy</title>
+  <link rel="canonical" href="https://kritisen.github.io/brickonaut-networking-academy/privacy.html">
   <link rel="stylesheet" href="css/style.css">
   <style>
     body { overflow: auto; }
@@ -20,10 +21,19 @@
   <main class="privacy">
     <p><a href="./">← Back to the game</a></p>
     <h1>Privacy</h1>
-    <p>Brickonaut Networking Academy v2 is a free learning game. This note covers what it stores and why. Status: draft, last updated 2026-12-11.</p>
+    <p>Brickonaut Networking Academy is a free learning game. This note covers what it stores and sends, and why: optional accounts, and anonymous usage stats. The two are never linked. Status: draft, last updated 2026-12-13.</p>
 
     <h2>Playing as a guest</h2>
-    <p>Everything stays in your browser's storage on this device: progress, settings and your answers' statistics. Nothing about your play is sent to a server.</p>
+    <p>Your progress, settings and your answers' statistics stay in your browser's storage on this device. Without signing in, the only thing sent anywhere is anonymous usage stats, if they are allowed (see below).</p>
+
+    <h2>Usage stats (Google Analytics)</h2>
+    <p>To see which worlds, topics and journeys people play and where they get stuck, the game sends anonymous gameplay events to Google Analytics 4: one page view per visit (the page address without its query string or hash, and no referrer), and events such as a world started or finished, stars and accuracy, whether an answer was right and its topic, journeys opened or finished, and which setting was changed. It never sends your name, email, account, the answers you type or pick, question text, free text or your saved progress.</p>
+    <ul>
+      <li><b>When:</b> only on the published site (never when the game is opened from a file), and never if your browser sends Global Privacy Control or Do Not Track.</li>
+      <li><b>Your choice:</b> Settings → <b>Share anonymous usage stats</b> (on by default) switches it off at any time; with it off, Google's script isn't loaded at all. If your browser's time zone is in the EU/EEA, the UK or Switzerland, the game asks first, and nothing is loaded or sent until you say yes. Your answer is saved with your progress.</li>
+      <li><b>What Google adds:</b> like any Google Analytics site, Google's script adds browser and device type, operating system, screen size, language and an approximate location (city or region) worked out from your IP address. Google receives the IP with each request but <a href="https://support.google.com/analytics/answer/2763052" rel="noopener">says it doesn't log or store it</a>. While allowed, it sets first-party cookies (<code>_ga</code>, <code>_ga_&lt;id&gt;</code>) with random identifiers to tell repeat visits apart.</li>
+      <li><b>No advertising:</b> ad storage, ad user data and ad personalization stay denied, and Google signals are off.</li>
+    </ul>
 
     <h2>Signing in (optional)</h2>
     <p>You can sign in with Google (GitHub sign-in is planned) to keep your progress in the cloud and join the leaderboard. Then the game stores:</p>
@@ -35,7 +45,7 @@
     <p>Signing out keeps this device's progress unless you choose "Also clear this device". That progress stays tied to your account on this device: if someone else signs in here afterwards, it is kept aside as a local backup and never merged into their account.</p>
 
     <h2>Sign-in tokens on this device</h2>
-    <p>The short-lived token the game uses to reach the database (about 15 minutes) is kept in memory only. If the sign-in service hands out a longer-lived session token instead of a cookie, it is kept in this browser's storage so you stay signed in after a reload, and it is deleted when you sign out, delete your account, or the session expires. Anything in browser storage can be read by scripts running on this site, which is why the game loads no third-party scripts while usage stats are off and never shows player names as code. On a shared computer, sign out when you're done.</p>
+    <p>The short-lived token the game uses to reach the database (about 15 minutes) is kept in memory only. If the sign-in service hands out a longer-lived session token instead of a cookie, it is kept in this browser's storage so you stay signed in after a reload, and it is deleted when you sign out, delete your account, or the session expires. Anything in browser storage can be read by scripts running on this site, which is why the only third-party script the game loads is Google's analytics tag, and only while usage stats are allowed, and why it never shows player names as code. On a shared computer, sign out when you're done.</p>
 
     <h2>Leaderboard</h2>
     <p>Signed-in players are listed under their public name with all-time XP, stars and worlds cleared. This is on by default, under the pseudonym. Switch off "Show me on the leaderboard" in Settings → Pilot account or on the Leaderboard screen at any time; your progress still syncs.</p>
@@ -47,7 +57,7 @@
     <ul>
       <li><b>Neon</b> (Postgres database and Neon Auth) stores accounts, saves and the leaderboard, in its <b>US East</b> region (AWS us-east-2, Ohio, United States).</li>
       <li><b>Google</b>, only if you sign in with it, to confirm who you are (and <b>GitHub</b> the same way, once GitHub sign-in is enabled).</li>
-      <li><b>Usage stats</b>: off in v2 (no Google Analytics Measurement ID is configured). If they are ever turned on, they never include your account, name or email, and players in the EU/EEA, UK and Switzerland are asked first.</li>
+      <li><b>Google Analytics</b> receives the anonymous usage stats described above, only while they are allowed. They never include your account, name or email.</li>
     </ul>
 
     <h2>Contact</h2>

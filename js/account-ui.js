@@ -20,7 +20,7 @@
     return list.map(label).join(' or ') || 'Google';
   }
   function privacyHtml() { return '<h2 class="modal-title">Privacy</h2>' +
-    '<p class="modal-text"><b>Playing as a guest</b> keeps everything on this device (browser storage). Nothing about your answers leaves it.</p>' +
+    '<p class="modal-text"><b>Playing as a guest</b> keeps your progress on this device (browser storage). No account is created, and only anonymous usage stats leave it, if you allow them (see below).</p>' +
     '<p class="modal-text"><b>If you sign in</b> (' + esc(providerNames()) + ', optional), the game stores: your account id and the name and email address the provider shares (to sign you in; Neon Auth keeps them), ' +
     'a copy of your game progress (to restore it on any device), and your public profile: a generated space pseudonym, or your provider name only if you choose it. Your email address is never shown or published.</p>' +
     '<p class="modal-text"><b>Leaderboard:</b> signed-in pilots are listed under their public name with all-time XP, stars and worlds cleared. On by default under your pseudonym; turn it off any time in Pilot ID.</p>' +
@@ -143,7 +143,7 @@
   }
   function downloadData() {
     return A().exportData().then(function (data) {
-      U.download('brickonaut-v2-my-data-' + new Date().toISOString().slice(0, 10) + '.json', JSON.stringify(data, null, 2));
+      U.download('brickonaut-my-data-' + new Date().toISOString().slice(0, 10) + '.json', JSON.stringify(data, null, 2));
       toast('Your data was downloaded');
     }, fail('Couldn\'t download your data'));
   }
