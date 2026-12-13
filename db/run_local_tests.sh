@@ -25,7 +25,11 @@ fns() { psql -At -c "select string_agg(p.proname, ',' order by p.proname) from p
 want_auth="delete_my_account,export_my_data,get_profile,leaderboard,load_game,save_game,save_profile,submit_score"
 [ "$(fns authenticated)" = "$want_auth" ] || { echo "FAIL: authenticated can execute: $(fns authenticated) (want $want_auth)"; exit 1; }
 [ "$(fns anonymous)" = "leaderboard" ] || { echo "FAIL: anonymous can execute: $(fns anonymous) (want leaderboard)"; exit 1; }
-echo "  ok grants: no table privileges for players; authenticated → $want_auth; anonymous → leaderboard"
+priv() { psql -At -c "select string_agg(p.proname, ',' order by p.proname) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'app_private' and has_function_privilege('$1', p.oid, 'execute')"; }
+[ "$(priv authenticated)" = "current_user_id" ] || { echo "FAIL: authenticated can execute in app_private: $(priv authenticated) (want current_user_id)"; exit 1; }
+[ -z "$(priv anonymous)" ] || { echo "FAIL: anonymous can execute in app_private: $(priv anonymous)"; exit 1; }
+[ "$(psql -At -c "select has_schema_privilege('anonymous', 'app_private', 'usage')")" = "f" ] || { echo "FAIL: anonymous has USAGE on app_private"; exit 1; }
+echo "  ok grants: no table privileges for players; authenticated → $want_auth (+ app_private.current_user_id for RLS); anonymous → leaderboard"
 out="$(psql -f db/test_rls.sql 2>&1)" || { echo "$out"; echo "FAIL: db/test_rls.sql"; exit 1; }
 echo "$out" | sed -E 's/^psql:[^ ]+ NOTICE:  /  /'
 left="$(psql -At -c 'select count(*) from app.profiles')"

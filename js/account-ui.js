@@ -13,15 +13,21 @@
   function label(p) { return (ONA.backend.PROVIDER_LABELS || {})[p] || p; }
   function toast(t, k) { if (G() && G().toast) G().toast(t, k); }
 
-  var PRIVACY_HTML = '<h2 class="modal-title">Privacy</h2>' +
+  // the sign-in providers actually offered (BACKEND_CONFIG.providers via the account state), e.g. "Google" or "Google or GitHub"
+  function providerNames() {
+    var st = A() && A().state ? A().state() : null;
+    var list = st && st.providers && st.providers.length ? st.providers : ONA.backend.providers(root.BACKEND_CONFIG);
+    return list.map(label).join(' or ') || 'Google';
+  }
+  function privacyHtml() { return '<h2 class="modal-title">Privacy</h2>' +
     '<p class="modal-text"><b>Playing as a guest</b> keeps everything on this device (browser storage). Nothing about your answers leaves it.</p>' +
-    '<p class="modal-text"><b>If you sign in</b> (Google or GitHub, optional), the game stores: your account id and the name and email address the provider shares (to sign you in; Neon Auth keeps them), ' +
+    '<p class="modal-text"><b>If you sign in</b> (' + esc(providerNames()) + ', optional), the game stores: your account id and the name and email address the provider shares (to sign you in; Neon Auth keeps them), ' +
     'a copy of your game progress (to restore it on any device), and your public profile: a generated space pseudonym, or your provider name only if you choose it. Your email address is never shown or published.</p>' +
     '<p class="modal-text"><b>Leaderboard:</b> signed-in pilots are listed under their public name with all-time XP, stars and worlds cleared. On by default under your pseudonym; turn it off any time in Pilot ID.</p>' +
     '<p class="modal-text"><b>Your data:</b> Settings → Pilot account has <i>Download my data</i> (what the game\'s database holds for your account, as JSON: sign-in record, linked providers, session details without tokens, profile, cloud save and leaderboard entry) and <i>Delete account</i> (removes your account, cloud save, profile and leaderboard entry). Signing out keeps this device\'s progress unless you choose to clear it.</p>' +
-    '<p class="modal-text"><b>Where:</b> accounts and saves are stored with Neon (Postgres), the game\'s database provider. Usage stats, if you allow them, go to Google Analytics and never include your account, name or email.</p>' +
+    '<p class="modal-text"><b>Where:</b> accounts and saves are stored with Neon (Postgres), the game\'s database provider, in its US East region (AWS us-east-2, United States). Usage stats, if you allow them, go to Google Analytics and never include your account, name or email.</p>' +
     '<p class="modal-text"><a href="privacy.html" target="_blank" rel="noopener">Full privacy note</a></p>' +
-    '<div class="modal-actions"><button class="btn primary" data-close data-autofocus>Done</button></div>';
+    '<div class="modal-actions"><button class="btn primary" data-close data-autofocus>Done</button></div>'; }
 
   function ago(ts) {
     if (!ts) return 'not synced yet';
@@ -129,7 +135,7 @@
     G().modal('<h2 class="modal-title">Sign in</h2>' + panelHtml() + '<div class="modal-actions"><button class="btn ghost" data-close>Not now</button></div>');
     bindPanel(root.document.getElementById('acct-panel'));
   }
-  function privacy() { G().modal(PRIVACY_HTML); }
+  function privacy() { G().modal(privacyHtml()); }
   function setShow(v) {
     return A().setProfile({ showOnLeaderboard: !!v }).then(function () {
       refresh(); toast(v ? 'You\'re on the leaderboard as ' + A().state().publicName : 'Hidden from the leaderboard');
@@ -188,5 +194,5 @@
   }
 
   ONA.accountUI = { init: init, settingsHtml: function () { return on() ? panelHtml() : ''; }, bindSettings: function () { if (on()) bindPanel(root.document.getElementById('acct-panel')); },
-    signIn: signIn, openAccount: openAccount, signInMenu: signInMenu, privacy: privacy, setShow: setShow, refresh: refresh, PRIVACY_HTML: PRIVACY_HTML };
+    signIn: signIn, openAccount: openAccount, signInMenu: signInMenu, privacy: privacy, setShow: setShow, refresh: refresh, privacyHtml: privacyHtml };
 })(typeof window !== 'undefined' ? window : this);

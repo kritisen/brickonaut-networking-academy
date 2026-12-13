@@ -19,10 +19,11 @@
 -- VERIFY (Phase 0) against the real project, before filling in js/backend-config.js:
 --   * the Data API roles are named `authenticated` and `anonymous` (the grants below skip a missing role with a
 --     NOTICE instead of failing);
---   * auth.user_id() exists (Neon's pg_session_jwt) and returns the Neon Auth user id as text;
+--   * auth.user_id() exists (Neon's pg_session_jwt) and returns the Neon Auth user id as text (verified 2026-12-12:
+--     pg_session_jwt 0.5.0; it also honours request.jwt.claims, which db/test_rls.sql relies on);
 --   * the Neon Auth tables are neon_auth."user" / "account" / "session" (ON DELETE CASCADE from "user"), used by
 --     export_my_data() / delete_my_account() through to_regclass() checks, so a different layout degrades to
---     "app data only" rather than failing.
+--     "app data only" rather than failing (verified 2026-12-12: ids are uuid, compared as text here).
 
 create schema if not exists app;
 
@@ -64,6 +65,16 @@ create table if not exists app.leaderboard_entries (
 );
 create index if not exists leaderboard_entries_rank_idx on app.leaderboard_entries (xp desc, stars desc, updated_at);
 
+-- --------------------------------------------------------------------------- caller id for the RLS policies
+-- Policies are evaluated as the querying role, so they can't call auth.user_id() directly on Neon: schema auth
+-- (pg_session_jwt) is owned by cloud_admin with no USAGE for `authenticated`, and the project owner can't grant it
+-- (no grant option: GRANT is a silent no-op). This SECURITY DEFINER wrapper runs as the owner, who has USAGE, and
+-- returns the same JWT `sub` (the JWT/claims are session state, not role state). It lives in app_private, which the
+-- Data API does not expose, so it is not an RPC endpoint; only `authenticated` may execute it (granted below).
+create schema if not exists app_private;
+create or replace function app_private.current_user_id()
+returns text language sql stable security definer set search_path = pg_catalog, pg_temp as $$ select auth.user_id() $$;
+
 -- --------------------------------------------------------------------------- row-level security (defence in depth)
 -- ENABLE (not FORCE): the functions run as the owner and filter by auth.user_id() themselves; the policies bind any
 -- Data API role that might ever be granted a table privilege.
@@ -73,13 +84,13 @@ alter table app.leaderboard_entries enable row level security;
 
 drop policy if exists own_profile on app.profiles;
 create policy own_profile on app.profiles for all to authenticated
-  using (user_id = auth.user_id()) with check (user_id = auth.user_id());
+  using (user_id = (select app_private.current_user_id())) with check (user_id = (select app_private.current_user_id()));
 drop policy if exists own_save on app.saves;
 create policy own_save on app.saves for all to authenticated
-  using (user_id = auth.user_id()) with check (user_id = auth.user_id());
+  using (user_id = (select app_private.current_user_id())) with check (user_id = (select app_private.current_user_id()));
 drop policy if exists own_entry on app.leaderboard_entries;
 create policy own_entry on app.leaderboard_entries for select to authenticated
-  using (user_id = auth.user_id());
+  using (user_id = (select app_private.current_user_id()));
 
 -- --------------------------------------------------------------------------- old signatures (re-runs)
 drop function if exists app.submit_score(bigint, int, int, bigint, int);
@@ -313,5 +324,19 @@ begin
       app.save_game(jsonb, bigint, int), app.submit_score(), app.export_my_data(), app.delete_my_account() to authenticated;
   end if;
 end $$;
+-- app_private: only the RLS helper, executable by `authenticated` only (guests have no policies to evaluate).
+revoke all on schema app_private from public;
+revoke all on all functions in schema app_private from public;
+do $$ begin
+  if exists (select 1 from pg_roles where rolname = 'anonymous') then
+    revoke all on schema app_private from anonymous;
+    revoke all on all functions in schema app_private from anonymous;
+  end if;
+  if exists (select 1 from pg_roles where rolname = 'authenticated') then
+    grant usage on schema app_private to authenticated;
+    grant execute on function app_private.current_user_id() to authenticated;
+  end if;
+end $$;
+alter default privileges in schema app_private revoke execute on functions from public;
 -- new functions in schema app are not executable by default
 alter default privileges in schema app revoke execute on functions from public;

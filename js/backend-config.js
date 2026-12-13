@@ -11,9 +11,15 @@
  *   neonAuthUrl  Neon console → Auth → "Auth URL", e.g. https://ep-xxxx.neonauth.<region>.aws.neon.tech/neondb/auth
  *   dataApiUrl   Neon console → Data API → "API URL", e.g. https://ep-xxxx.apirest.<region>.aws.neon.tech/neondb/rest/v1
  *   providers    sign-in buttons to show, in order ('google', 'github')
+ *
+ * Live: the MAIN branch of the owner's Neon project (US East, aws-us-east-2). Both URLs are public endpoints.
+ * Tests never use these: tests/smoke_browser.mjs forces a blank config and blocks every *.neon.tech host, and the
+ * unit tests run in a sandbox with their own config and a fetch that rejects.
  */
 var BACKEND_CONFIG = {
-  neonAuthUrl: '',
-  dataApiUrl: '',
-  providers: ['google', 'github']
+  neonAuthUrl: 'https://ep-damp-tree-bdzlfcn7.neonauth.c-8.us-east-2.aws.neon.tech/neondb/auth',
+  dataApiUrl: 'https://ep-damp-tree-bdzlfcn7.apirest.c-8.us-east-2.aws.neon.tech/neondb/rest/v1',
+  // Google only for now. Add 'github' once the GitHub OAuth app is configured in Neon Auth
+  // (callback {neonAuthUrl}/callback/github).
+  providers: ['google']
 };

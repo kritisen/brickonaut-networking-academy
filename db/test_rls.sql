@@ -43,7 +43,7 @@ select set_config('request.jwt.claims', '{"sub":"rls-test-u1","role":"authentica
 do $$
 declare r jsonb; p record;
 begin
-  assert auth.user_id() = 'rls-test-u1', 'auth.user_id() reads the claims';
+  assert app_private.current_user_id() = 'rls-test-u1', 'the RLS helper (auth.user_id() as the owner) reads the claims';
   begin perform app.save_game('{"version":1}'::jsonb, 0, 1); assert false, 'save without a profile must fail';
   exception when raise_exception then assert sqlerrm = 'no_profile', sqlerrm; end;
   select * into p from app.save_profile('Captain Test One', 'pseudonym', 'Ada Real', true);
@@ -164,8 +164,10 @@ end $$;
 reset role;
 
 -- ------------------------------------------------------------------ export + delete
--- (whether a neon_auth session table exists is decided here, as the owner: players can't see that schema)
-select set_config('bna_test.has_sessions', (to_regclass('neon_auth."session"') is not null)::text, true);
+-- (whether u1 has neon_auth session rows is decided here, as the owner: players can't see that schema). Locally the
+-- shim seeds one; on Neon the test ids have no Neon Auth user, so the session-metadata check is skipped there.
+select set_config('bna_test.has_sessions', (to_regclass('neon_auth."session"') is not null
+  and exists (select 1 from neon_auth."session" where "userId"::text = 'rls-test-u1'))::text, true);
 set local role authenticated;
 select set_config('request.jwt.claims', '{"sub":"rls-test-u1","role":"authenticated"}', true);
 do $$

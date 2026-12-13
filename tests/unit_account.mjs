@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import { isNeonUrl, neonHost, NEON_BLOCK_PATTERNS } from './neon_hosts.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const plain = (o) => JSON.parse(JSON.stringify(o));
@@ -449,6 +450,36 @@ test('mock adapter: leaderboard shows public fields only, ranks, hidden pilots, 
   assert.equal(A.session(), null);
   const after = A._db(); assert.ok(!after.users['mock-google-1'] && !after.profiles['mock-google-1'] && !after.scores['mock-google-1']);
   A._setOffline(true); await assert.rejects(A.leaderboard(), (e) => e.code === 'network');
+});
+
+// ------------------------------------------------------------------ the shipped config (live Neon) never reaches tests
+test('shipped config: live MAIN branch URLs (https, neon.tech), Google only, no secrets; tests never load it', async () => {
+  const src = readFileSync(join(root, 'js/backend-config.js'), 'utf8');
+  const box = {}; vm.runInNewContext(src + '\n;this.out = BACKEND_CONFIG;', box);
+  const cfg = box.out;
+  assert.equal(cfg.neonAuthUrl, 'https://ep-damp-tree-bdzlfcn7.neonauth.c-8.us-east-2.aws.neon.tech/neondb/auth');
+  assert.equal(cfg.dataApiUrl, 'https://ep-damp-tree-bdzlfcn7.apirest.c-8.us-east-2.aws.neon.tech/neondb/rest/v1');
+  assert.deepEqual([...cfg.providers], ['google'], 'GitHub stays off until its OAuth app is configured');
+  assert.ok(isNeonUrl(cfg.neonAuthUrl) && isNeonUrl(cfg.dataApiUrl), 'both URLs are Neon hosts');
+  assert.ok(!/postgres(ql)?:\/\/|npg_|apikey|api_key|client_secret|secret\s*[:=]|password\s*[:=]|Bearer\s+\w/i.test(src), 'no connection string, key or secret in the config');
+  // the unit sandbox never evaluates js/backend-config.js: boot() injects its own (blank by default) config
+  assert.ok(!CORE.concat(ACCOUNT).includes('js/backend-config.js'));
+  const t = boot();
+  assert.equal(t.ONA.backend.pick(t.sandbox.BACKEND_CONFIG, '').kind, null, 'default test config is blank');
+  await t.ONA.account.init(); await t.ONA.account.leaderboard();
+  assert.equal(t.fetches.length, 0, 'zero fetch calls with the default test config');
+});
+
+test('neon hosts: classifier + CDP block patterns cover every *.neon.tech endpoint', () => {
+  for (const u of ['https://ep-damp-tree-bdzlfcn7.neonauth.c-8.us-east-2.aws.neon.tech/neondb/auth/get-session',
+    'https://ep-damp-tree-bdzlfcn7.apirest.c-8.us-east-2.aws.neon.tech/neondb/rest/v1/rpc/leaderboard', 'https://console.neon.tech/', 'https://neon.tech/x', 'https://neon.com/docs']) {
+    assert.ok(isNeonUrl(u), u);
+  }
+  for (const u of ['https://kritisen.github.io/', 'https://notneon.tech/', 'https://neon.tech.evil.example/', 'file:///x/index.html', 'not a url']) {
+    assert.ok(!isNeonUrl(u), u);
+  }
+  assert.equal(neonHost('https://EP-X.ApiRest.C-8.us-east-2.aws.NEON.tech./a'), 'ep-x.apirest.c-8.us-east-2.aws.neon.tech');
+  assert.ok(NEON_BLOCK_PATTERNS.includes('*://*.neon.tech/*') && NEON_BLOCK_PATTERNS.includes('*://neon.tech/*'));
 });
 
 // ------------------------------------------------------------------ neon adapter (request shapes, fake fetch)
