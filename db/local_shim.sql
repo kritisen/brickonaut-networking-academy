@@ -11,8 +11,9 @@ create schema if not exists auth;
 create or replace function auth.user_id() returns text language sql stable as $$
   select nullif(nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub', '')
 $$;
--- Like Neon: schema auth grants no USAGE to the Data API roles (the migration grants it to `authenticated`, which the
--- RLS policies need); the function itself is executable by PUBLIC.
+-- Like Neon: schema auth grants no USAGE to the Data API roles, and nobody grants it (on Neon the owner can't). The RLS
+-- policies reach auth.user_id() through the migration's SECURITY DEFINER app_private.current_user_id() instead; the
+-- function itself is executable by PUBLIC.
 revoke all on schema auth from public;
 grant execute on function auth.user_id() to public;
 

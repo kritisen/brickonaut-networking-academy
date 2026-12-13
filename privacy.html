@@ -26,7 +26,7 @@
     <p>Everything stays in your browser's storage on this device: progress, settings and your answers' statistics. Nothing about your play is sent to a server.</p>
 
     <h2>Signing in (optional)</h2>
-    <p>You can sign in with Google or GitHub to keep your progress in the cloud and join the leaderboard. Then the game stores:</p>
+    <p>You can sign in with Google (GitHub sign-in is planned) to keep your progress in the cloud and join the leaderboard. Then the game stores:</p>
     <ul>
       <li><b>Your account</b>: an account id and the name and email address your provider shares, kept by Neon Auth to sign you in. The email is never shown in the game or published.</li>
       <li><b>Your game progress</b>: one copy of your save, so it can be restored on any device. It syncs when you finish a world or a journey, close the page, or reload, never on every answer. To add up progress from several devices, the save also keeps a random id for each browser you play on (not linked to the device or to you in any other way).</li>
@@ -41,12 +41,12 @@
     <p>Signed-in players are listed under their public name with all-time XP, stars and worlds cleared. This is on by default, under the pseudonym. Switch off "Show me on the leaderboard" in Settings → Pilot account or on the Leaderboard screen at any time; your progress still syncs.</p>
 
     <h2>Your data</h2>
-    <p>Settings → Pilot account → <b>Download my data</b> gives you, as a JSON file, what the game's database holds for your account: the sign-in record (name, email, dates), the linked provider (Google or GitHub), your sessions' details (dates and, if recorded, browser and IP, never the session token itself), your public profile, your cloud save and your leaderboard entry. It doesn't include what Google or GitHub hold about you, or the database provider's restore history. <b>Delete account</b> removes your account, cloud save, public profile and leaderboard entry. Deleted data can remain in the database provider's point-in-time-restore history for the length of its restore window, then it is gone. Captain's Log → Export JSON exports this device's progress at any time, signed in or not.</p>
+    <p>Settings → Pilot account → <b>Download my data</b> gives you, as a JSON file, what the game's database holds for your account: the sign-in record (name, email, dates), the linked provider (Google, or GitHub once enabled), your sessions' details (dates and, if recorded, browser and IP, never the session token itself), your public profile, your cloud save and your leaderboard entry. It doesn't include what Google or GitHub hold about you, or the database provider's restore history. <b>Delete account</b> removes your account, cloud save, public profile and leaderboard entry. Deleted data can remain in the database provider's point-in-time-restore history for the length of its restore window, then it is gone. Captain's Log → Export JSON exports this device's progress at any time, signed in or not.</p>
 
     <h2>Who processes it</h2>
     <ul>
       <li><b>Neon</b> (Postgres database and Neon Auth) stores accounts, saves and the leaderboard, in its <b>US East</b> region (AWS us-east-2, Ohio, United States).</li>
-      <li><b>Google</b> or <b>GitHub</b>, only if you sign in with them, to confirm who you are.</li>
+      <li><b>Google</b>, only if you sign in with it, to confirm who you are (and <b>GitHub</b> the same way, once GitHub sign-in is enabled).</li>
       <li><b>Usage stats</b>: off in v2 (no Google Analytics Measurement ID is configured). If they are ever turned on, they never include your account, name or email, and players in the EU/EEA, UK and Switzerland are asked first.</li>
     </ul>
 

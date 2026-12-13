@@ -6,7 +6,7 @@ The schema behind sign-in, cloud saves and the leaderboard. The browser talks to
 - **No table access for players.** The Data API roles hold no table privileges at all: only USAGE on schema `app` and EXECUTE on the RPC functions below. `authenticated` can also execute one helper, `app_private.current_user_id()`, which the RLS policies call (see below). Schema `app_private` isn't exposed by the Data API.
 - **Own rows only.** Every function is `SECURITY DEFINER` with `search_path` pinned to `app`, and reads or writes only the caller's rows (`user_id = auth.user_id()`).
 - **RLS as a second layer.** Row-level security stays enabled with own-row policies, so a table grant added by mistake still can't expose another player's rows (`test_rls.sql` checks this).
-- **Guests:** they can call only `leaderboard()`.
+- **Guests:** in the database, `anonymous` can execute only `leaderboard()`. The Neon Data API requires a bearer token, though, so today a guest's call gets `401` and the game shows a sign-in prompt; a Neon Auth anonymous token would open the board to guests (follow-up).
 
 | File | What it is |
 |---|---|
@@ -24,7 +24,7 @@ All calls are `POST {dataApiUrl}/rpc/<name>` with the player's JWT and schema `a
 | `get_profile()` / `save_profile(pseudonym, name_mode, real_name, show)` | signed in | Reads or writes your public profile. The moderation flag is never returned or writable. The real name is stored only while you choose to show it. |
 | `load_game()` / `save_game(state, base_rev, schema)` | signed in | Your cloud save, written with compare-and-swap on `rev`. A stale `base_rev` returns `{conflict, rev, state}`, and the client merges and retries. Saves must be JSON objects under 256 KB. |
 | `submit_score()` | signed in | Takes **no arguments.** It refreshes your leaderboard entry from your **stored cloud save** (`derive_score`), so a client can't claim a score. It then applies the sanity clamps and the rate limit (below). |
-| `leaderboard(limit)` | guests too | Returns the top N (max 50) plus your rank. It returns public fields only: `rank, public_name, xp, stars, worlds, is_me`. It never returns ids or emails, and shows a real name only if the player chose it. |
+| `leaderboard(limit)` | signed in (granted to `anonymous` too, but the Data API needs a token: guests get `401` today) | Returns the top N (max 50) plus your rank. It returns public fields only: `rank, public_name, xp, stars, worlds, is_me`. It never returns ids or emails, and shows a real name only if the player chose it. |
 | `export_my_data()` | signed in | Returns what this database holds for you:<br>• the Neon Auth user record (without the avatar URL)<br>• linked providers (provider and date)<br>• session metadata (never the token or id)<br>• profile, save and leaderboard entry<br><br>The auth parts appear only if the `neon_auth` layout matches. Data at Google or GitHub, and the restore history, are not included. |
 | `delete_my_account()` | signed in | Deletes your profile, which cascades to your save and leaderboard entry. It then deletes the Neon Auth user, which cascades to sessions and accounts. |
 
