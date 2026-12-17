@@ -1364,7 +1364,7 @@ body.consent-on[data-screen="map"] .map-legend { visibility: hidden; }
 .mt-go { margin-left: auto; min-height: 44px; padding: .55em 1.1em; font-weight: 700; }
 .mt-arrow { display: inline-block; margin: 0 .15em; }
 /* the Free roam shortcut under a locked world's message */
-.mc-locked .mc-freeroam { margin-top: 10px; min-height: 40px; }
+.mc-locked .mc-freeroam { margin-top: 10px; min-height: 44px; min-width: 44px; }
 /* map bands: a faint panel + top bracket per track, with its label (Databricks: the official mark, Lava) */
 #galaxy .track-band rect { fill: var(--accent); fill-opacity: .035; stroke: none; }
 #galaxy .track-band .tb-bracket { fill: none; stroke: var(--accent); stroke-opacity: .5; stroke-width: 2.5; stroke-linejoin: round; filter: drop-shadow(0 0 5px var(--accent)); }
@@ -1392,6 +1392,10 @@ body.consent-on[data-screen="map"] .map-legend { visibility: hidden; }
   .mt-go-a, .mt-go-b { display: block; white-space: nowrap; }
   .mt-arrow { margin: 0 .1em 0 0; }
   .map-lb { top: calc(78px + env(safe-area-inset-top) + var(--tracks-h)); }
+  /* a locked world's card (with "Turn on Free roam") stays compact so the map above keeps 44 px planets */
+  .mc-locked { gap: 10px; padding: 8px 10px; }
+  .mc-locked p { font-size: 13px; line-height: 1.35; }
+  .mc-locked .mc-freeroam { margin-top: 6px; }
 }
 /* phones, landscape: one slim row over the map, left of the mission card */
 @media (max-height: 500px) and (orientation: landscape) {

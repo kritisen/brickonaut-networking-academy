@@ -308,6 +308,14 @@ const DBX_BADGES = `(() => [...document.querySelectorAll('#galaxy .planet')].map
   return { lvl, mark: true, units: +m.getAttribute('height'), px: Math.round(mr.height * 10) / 10, src: m.querySelector('path').getAttribute('d') === ONA.brand.MARK_PATH && m.querySelector('path').getAttribute('fill'),
     coversText: hit(badge, name) || hit(badge, num) || (stars ? hit(badge, stars.getBoundingClientRect()) : false) };
 }))()`;
+// The ship parked at world `lvl` (bob animation paused at its highest point, -6 px) vs that world's badge, halo included.
+const SHIP_VS_BADGE = (lvl) => `(() => {
+  const p = document.querySelector('#galaxy .planet[data-level="${lvl}"]'), halo = p && p.querySelector('.pl-dbx .pl-dbx-glow'), ship = document.querySelector('#map-ship > svg');
+  if (!halo || !ship) return { lvl: ${lvl}, missing: true };
+  const a = halo.getBoundingClientRect(), s = ship.getBoundingClientRect(), k = s.height / 47, lift = 6 * k;   // 47 = ship height in map units
+  const b = { left: s.left, right: s.right, top: s.top - lift, bottom: s.bottom + lift };
+  return { lvl: ${lvl}, hit: a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom, gap: Math.round(a.top - b.bottom) };
+})()`;
 async function trackPass() {
   const saved = await evaluate(`ONA.store.exportJSON()`);
   const sel = await evaluate(`ONA.game.selected`);
@@ -340,6 +348,15 @@ async function trackPass() {
     if (b.src !== '#FF3621') problems.push(`world ${b.lvl}: map mark must be the official path in Lava #FF3621`);
     if (b.coversText) problems.push(`world ${b.lvl}: Databricks badge overlaps the planet's label, name or stars`);
   }
+  // ship clearance: park the ship at each Databricks world in turn; its badge (with the halo) never touches the ship
+  log.shipGap = [];
+  for (const lvl of [4, 5, 6]) {
+    await evaluate(`ONA.store.state.shipAt = ${lvl}; ONA.game.selected = ${lvl}; ONA.game.show('title'); ONA.game.show('map'); true`); await sleep(700);
+    const sv = await evaluate(SHIP_VS_BADGE(lvl));
+    log.shipGap.push(lvl + ':' + sv.gap + 'px');
+    if (sv.missing || sv.hit) problems.push(`world ${lvl}: Databricks badge overlaps the parked ship: ` + JSON.stringify(sv));
+  }
+  await evaluate(`ONA.store.state.shipAt = 1; ONA.game.selected = 1; ONA.game.show('title'); ONA.game.show('map'); true`); await sleep(700);
   if (SHOTS) {
     await sleep(300); await polishShot('07-galaxy-map-tracks');
   }
@@ -352,8 +369,12 @@ async function trackPass() {
   if ((await evaluate(`ONA.store.state.shipAt`)) !== 4) problems.push('jump should fly the ship to World 4 (saved shipAt)');
   if (SHOTS) { await sleep(1300); await polishShot('08-galaxy-map-track-jump'); }
   // keyboard: Tab-reachable, Enter on it jumps (and doesn't launch); a second Enter on Launch starts World 4
+  // real Tab presses from the top of the page (nothing focused) until the jump button has focus
   await evaluate(`ONA.game.selected = 1; ONA.game.show('title'); ONA.game.show('map'); document.activeElement && document.activeElement.blur(); true`); await sleep(500);
-  await evaluate(`document.querySelector('#btn-track-dbx').focus(); true`);
+  let tabs = 0;
+  for (; tabs < 40 && (await evaluate(`document.activeElement && document.activeElement.id`)) !== 'btn-track-dbx'; tabs++) { await key('Tab'); await sleep(40); }
+  if ((await evaluate(`document.activeElement && document.activeElement.id`)) !== 'btn-track-dbx') problems.push('Tab never reached the "Start Databricks track" button (40 presses)');
+  log.tabsToJump = tabs;
   await key('Enter'); await sleep(500);
   const s2 = await evaluate(TRACKS_STATE);
   if (s2.selected !== 4 || s2.focus !== 'btn-launch' || (await evaluate(`ONA.game.screen`)) !== 'map') problems.push('Enter on the jump button should select World 4 and focus Launch (still on the map): ' + JSON.stringify({ selected: s2.selected, focus: s2.focus }));

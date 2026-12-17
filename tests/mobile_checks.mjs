@@ -244,6 +244,17 @@ export async function mobilePass(h, { audit = false } = {}) {
     if (tj.sel !== 4 || tj.screen !== 'map' || !['btn-launch', 'btn-freeroam'].includes(tj.focus)) problems.push(`${tw} jump should select World 4 and focus Launch / Free roam: ${JSON.stringify(tj)}`);
     if (ph.id === 'se') await shot('mobile/13-galaxy-map-tracks-se');
     await evaluate(`ONA.game.selected = ${JSON.stringify(prevSel.sel)}; ONA.store.state.shipAt = ${JSON.stringify(prevSel.at)}; ONA.store.save(); ONA.game.show('title'); ONA.game.show('map'); true`); await sleep(500);
+    // Free roam off on a fresh save (World 4 locked): the jump still selects World 4 and the card's
+    // "Turn on Free roam" button is on screen, focused and >= 44x44 (full layout / tap-target rules via check)
+    const savedJSON = await evaluate(`ONA.store.exportJSON()`);
+    await evaluate(`ONA.store.reset(); ONA.store.setting('freeRoam', false); ONA.game.run = null; ONA.game.selected = 1; ONA.game.show('title'); ONA.game.show('map'); true`); await sleep(700);
+    await evaluate(`document.querySelector('#btn-track-dbx').click(); true`); await sleep(700);
+    const frm = await check('map-freeroam-off', ['#btn-freeroam', '#btn-track-dbx']);
+    const fr = await evaluate(`(() => { const b = document.querySelector('#btn-freeroam'); if (!b) return null; const r = b.getBoundingClientRect();
+      return { w: Math.round(r.width), h: Math.round(r.height), inView: r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, focus: document.activeElement === b, sel: ONA.game.selected }; })()`);
+    if (!fr || fr.w < 44 || fr.h < 44 || !fr.inView || !fr.focus || fr.sel !== 4) problems.push(`${tw} Free roam off: "Turn on Free roam" must be focused, on screen and >= 44x44 after the jump: ${JSON.stringify(fr)}`);
+    if (frm) report[ph.id + '-map-freeroam-off'].freeroam = fr;
+    await evaluate(`ONA.store.importJSON(${JSON.stringify(savedJSON)}); ONA.game.selected = ${JSON.stringify(prevSel.sel)}; ONA.game.show('title'); ONA.game.show('map'); true`); await sleep(500);
     // briefing dialog
     await evaluate(`ONA.game.startRun(ONA.util.level(1), 'mission'); true`); await sleep(1500);
     await check('briefing', ['#dlg-next', '#dlg-skip']);
