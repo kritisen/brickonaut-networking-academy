@@ -219,6 +219,44 @@ export async function mobilePass(h, { audit = false } = {}) {
     };
     const finish = async () => { await evaluate(`document.activeElement && document.activeElement.blur()`); await key('Enter'); await waitFor(`ONA.game.screen === 'debrief'`); };
 
+    // Every question on the narrowest phone: the question (stem + choices / items / diagram) and, after a wrong
+    // answer, the feedback panel (explanation + open concept figure), for every step of a multi-part scenario.
+    // Fails on page overflow, unexpected sideways scrolling, or content past / clipped at the screen edge.
+    // Missions shuffle their questions, so the fixed screens below only ever see a few; this sweeps the whole bank.
+    if (ph.id === 'se') {
+      const all = await evaluate(`ONA.QUESTIONS.map(q => q.id)`);
+      const bad = new Set(); let views = 0;
+      const sweep = async (id, view) => {
+        await evaluate(`document.querySelector('#screen-mission .play').scrollTop = 0; true`);
+        const m = await evaluate(MEASURE([]));
+        views++;
+        const hits = m.xscroll.concat(m.overflow, m.clipped);
+        if (m.docW > m.vw || m.bodyW > m.vw) hits.unshift(`page ${Math.max(m.docW, m.bodyW)}>${m.vw}`);
+        // name the widest culprits: the innermost elements running past the mission column's right edge
+        if (hits.length) hits.push('culprits: ' + await evaluate(`(() => {
+          const play = document.querySelector('#screen-mission .play'), edge = play.getBoundingClientRect().right;
+          const past = [...play.querySelectorAll('*')].filter((n) => n.getBoundingClientRect().right > edge + 1 && !n.closest('svg *'));
+          const inner = past.filter((n) => !past.some((c) => c !== n && n.contains(c)));
+          return inner.slice(0, 4).map((n) => { const p = n.closest('[id], [class]'); return n.tagName.toLowerCase() + (n.className && typeof n.className === 'string' ? '.' + n.className.split(' ')[0] : '') +
+            ' in ' + (p && p.parentElement ? (p.parentElement.id || p.parentElement.className) : '') + ' r=' + Math.round(n.getBoundingClientRect().right) + ' "' + (n.textContent || '').trim().slice(0, 40) + '"'; }).join(' | ');
+        })()`));
+        if (hits.length && !audit) { bad.add(id); problems.push(`mobile ${ph.label} ${ph.w}x${ph.h} / question ${id} ${view}: sideways overflow: ` + hits.slice(0, 3).join(', ')); }
+      };
+      for (const id of all) {
+        await evaluate(`ONA.game.run = null; ONA.game.closeModal(); ONA.game.startRun(null, 'drill', [ONA.util.qById('${id}')], 'Phone sweep'); true`);
+        await clearDialogs(); await waitFor(`!!document.querySelector('#q-body')`); await sleep(150);
+        for (let step = 1; step <= 8; step++) {
+          await sweep(id, `step ${step} question`);
+          await answer(false); await sleep(700);   // let the 0.5 s wrong-answer shake finish
+          await sweep(id, `step ${step} feedback`);
+          await evaluate(`document.activeElement && document.activeElement.blur()`); await key('Enter'); await sleep(250);
+          if (await evaluate(`ONA.game.screen !== 'mission' || !ONA.game.run || ONA.game.run.answered`)) break;
+        }
+      }
+      report[ph.id + '-question-sweep'] = { questions: all.length, views, bad: [...bad] };
+      console.log(`Phone question sweep (${ph.w}px): ${all.length} questions, ${views} views, ${bad.size} with sideways overflow` + (bad.size ? ': ' + [...bad].join(', ') : ''));
+    }
+
     // title
     await evaluate(`ONA.game.run = null; ONA.game.closeModal(); ONA.game.show('title'); true`); await sleep(700);
     await check('title', ['#btn-begin']);
