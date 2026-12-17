@@ -224,7 +224,26 @@ export async function mobilePass(h, { audit = false } = {}) {
     await check('title', ['#btn-begin']);
     // galaxy map + mission card
     await evaluate(`ONA.game.show('map'); true`); await sleep(900);
-    await check('map', ['#btn-launch', '#topbar .nav-btn', '#topbar .icon-btn']);
+    await check('map', ['#btn-launch', '#btn-track-dbx', '#topbar .nav-btn', '#topbar .icon-btn']);
+    // learning-tracks banner: on screen, inside the width, above the map (never over it), clear of the Leaderboard
+    // button and the mission card; the jump selects World 4 and focuses Launch without leaving the map
+    const prevSel = await evaluate(`({ sel: ONA.game.selected, at: ONA.store.state.shipAt })`);
+    const tb = await evaluate(`(() => { const R = (s) => { const n = document.querySelector(s); if (!n || !n.getClientRects().length) return null; const r = n.getBoundingClientRect(); return { l: Math.round(r.left), r: Math.round(r.right), t: Math.round(r.top), b: Math.round(r.bottom) }; };
+      return { vw: innerWidth, vh: innerHeight, banner: R('#map-tracks'), stage: R('#map-stage'), lb: R('#map-lb'), card: R('#mission-card'), text: document.querySelector('#map-tracks').textContent }; })()`);
+    const tw = `mobile ${ph.label} ${ph.w}x${ph.h} / map tracks:`;
+    if (!tb.banner || tb.banner.l < 0 || tb.banner.r > tb.vw || tb.banner.t < 0) problems.push(`${tw} banner off-screen ${JSON.stringify(tb.banner)}`);
+    else {
+      if (tb.stage && tb.stage.t < tb.banner.b) problems.push(`${tw} map (top ${tb.stage.t}) starts under the banner (bottom ${tb.banner.b})`);
+      if (tb.lb && tb.lb.t < tb.banner.b) problems.push(`${tw} Leaderboard button overlaps the banner`);
+      if (tb.card && tb.card.t < tb.banner.b && tb.card.l < tb.banner.r) problems.push(`${tw} mission card overlaps the banner`);
+      if (!/1–3/.test(tb.text) || !/4–6/.test(tb.text) || !/Fundamentals/i.test(tb.text) || !/Databricks/.test(tb.text)) problems.push(`${tw} banner should name both tracks: ${tb.text}`);
+    }
+    await evaluate(`document.querySelector('#btn-track-dbx').click(); true`); await sleep(700);
+    const tj = await evaluate(`({ sel: ONA.game.selected, screen: ONA.game.screen, focus: document.activeElement && document.activeElement.id })`);
+    // (Launch when World 4 is open; "Turn on Free roam" when this save has Free roam off and World 4 locked)
+    if (tj.sel !== 4 || tj.screen !== 'map' || !['btn-launch', 'btn-freeroam'].includes(tj.focus)) problems.push(`${tw} jump should select World 4 and focus Launch / Free roam: ${JSON.stringify(tj)}`);
+    if (ph.id === 'se') await shot('mobile/13-galaxy-map-tracks-se');
+    await evaluate(`ONA.game.selected = ${JSON.stringify(prevSel.sel)}; ONA.store.state.shipAt = ${JSON.stringify(prevSel.at)}; ONA.store.save(); ONA.game.show('title'); ONA.game.show('map'); true`); await sleep(500);
     // briefing dialog
     await evaluate(`ONA.game.startRun(ONA.util.level(1), 'mission'); true`); await sleep(1500);
     await check('briefing', ['#dlg-next', '#dlg-skip']);

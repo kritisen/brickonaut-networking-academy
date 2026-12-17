@@ -70,6 +70,8 @@
 
     <!-- GALAXY MAP -->
     <section class="screen" id="screen-map" aria-label="Galaxy map">
+      <!-- the two learning tracks + a one-tap jump to the Databricks track (filled by js/game.js renderTracks) -->
+      <div id="map-tracks" class="map-tracks glass" role="region" aria-label="Learning tracks"></div>
       <div id="map-stage"></div>
       <aside id="mission-card" class="glass corners" aria-live="polite"></aside>
       <div class="map-legend"><kbd>←</kbd><kbd>→</kbd> pick world · <kbd>Enter</kbd> launch</div>

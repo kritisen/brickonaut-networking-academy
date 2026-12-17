@@ -35,6 +35,7 @@ The game also plays on phones, in portrait and landscape. Everything is tap-size
 | Thing | What it does |
 |---|---|
 | **Galaxy map** | Pick a world with a click or <kbd>←</kbd>/<kbd>→</kbd>, then press <kbd>Enter</kbd> to launch. Your ship flies between planets. |
+| **Two tracks** | A banner at the top of the map splits the worlds into **Networking fundamentals (Worlds 1–3)** and **Databricks networking (Worlds 4–6)**, and the map groups them in two labelled bands. Already know the basics? **Start Databricks track → World 4** flies you to Mars Colony and puts focus on *Launch mission*, so one more tap or <kbd>Enter</kbd> starts it. With Free roam off and World 4 still locked, the button still takes you there, and the card explains the lock and offers **Turn on Free roam**: the same switch as in Settings, so you choose. |
 | **Missions** | Each world has a commander briefing, 12 questions ordered easy to hard (the boss uses all 15 scenarios), a mid-mission twist that turns on **Overdrive** (×1.5 XP), and an outro. |
 | **Shields / hull** | They act as lives: 3 per mission, 5 for the boss. A wrong answer or wrong scenario step costs a hull point, and every streak of 5 restores one. The ship's shield bubble fades as you lose points. At 0 the ship powers down and is towed to the Repair Bay. |
 | **XP and streaks** | Base XP depends on difficulty. A streak multiplies it ×1.5 after 3 in a row, ×2 after 6, and ×3 after 10. Answers under 20 s earn a speed bonus. Rank goes from Cadet up to Fleet Admiral. |
@@ -85,7 +86,7 @@ Figures are `aria-hidden` (decorative); the concept text is plain text that scre
 
 **Keyboard:** <kbd>1</kbd>–<kbd>9</kbd> picks an answer, <kbd>Enter</kbd> locks in or continues, <kbd>Esc</kbd> pauses (the **‹ Map** button in the mission bar does the same, and the pause menu's *Abort to map* takes you back to the galaxy map), <kbd>M</kbd> mutes all sound, <kbd>N</kbd> turns music on or off.
 
-**Your ship.** The same inline-SVG ship appears on the title, the galaxy map, in every mission, in journeys, in the debrief and in the Repair Bay hangar. It always shows your current tier and carries a small Databricks mark on the dorsal wing. On the galaxy map, the worlds whose questions are mostly Databricks networking (Mars Colony, Asteroid Belt and Deep Space) carry the same mark.
+**Your ship.** The same inline-SVG ship appears on the title, the galaxy map, in every mission, in journeys, in the debrief and in the Repair Bay hangar. It always shows your current tier and carries a small Databricks mark on the dorsal wing. On the galaxy map, the worlds whose questions are mostly Databricks networking (Mars Colony, Asteroid Belt and Deep Space) carry the same mark, on a haloed badge at the planet's right shoulder that stays clear of its name and stars.
 
 | What you see | What it means |
 |---|---|
@@ -337,6 +338,9 @@ Its phone checks (`tests/mobile_checks.mjs`, at 375×667, 390×844, 412×915 and
 - the numeric field uses `inputmode="numeric"`, is at least 16 px (so iOS doesn't zoom), and sits in the upper half once focused; when the keyboard opens (a stubbed `visualViewport` shrinking to 34% of the screen plus a `resize` event) it moves up above the keyboard
 - a real touch drag moves a sequence step and ▲ moves it back
 - diagram nodes are at least 32 px across, the journey stage fills the width, and no keyboard hints show on touch
+- on the galaxy map, the tracks banner names both tracks, fits the width, sits above the map (never over it, the Leaderboard button or the mission card), its **Start Databricks track** button is 44 px and on screen, and tapping it selects World 4 with focus on Launch
+
+Its desktop map-tracks check (`trackPass`, 1440×900) checks the banner text and the official mark asset, the two labelled map bands, that the map starts below the banner, the Databricks badge on worlds 4–6 only (at least 36 map units and 20 px, the official path in Lava, clear of each planet's mission number, name and stars), the jump by click and by <kbd>Tab</kbd> + <kbd>Enter</kbd> (World 4 selected, ship there, focus on Launch, one `track_jump`; a second <kbd>Enter</kbd> starts World 4), and the Free roam-off path (World 4 locked, **Turn on Free roam** focused; it unlocks World 4 and logs one `settings_change`). It runs on a scratch save and restores the player's afterwards.
 
 Its phone audio check (`mobileAudioPass`, 390×844) is driven by taps, apart from a few checks explicitly labelled as hardware-keyboard <kbd>N</kbd>:
 - with `navigator.audioSession` stubbed and the AudioContext constructor spied on, the session type is already `playback` at load and before the context is constructed or resumed
@@ -351,7 +355,7 @@ Its phone audio check (`mobileAudioPass`, 390×844) is driven by taps, apart fro
 
 Headless Chromium can't reproduce the iOS silent switch, a real call or lock-screen interruption, or Safari refusing autoplay, so check those on a real device.
 
-It saves 10 of those shots to `screenshots/mobile/` and the rest to `screenshots/mobile-all/` (gitignored).
+It saves 10 of those shots to `screenshots/mobile/` (plus `13-galaxy-map-tracks-se`, the iPhone SE galaxy map right after the Databricks-track jump) and the rest to `screenshots/mobile-all/` (gitignored).
 
 Its journey checks:
 - every journey opens (overlay is its own layer, `#app` inert, boss clock flag set), steps through with <kbd>→</kbd> (each step draws a scene, a packet callout and narration), reaches its check question and closes cleanly with <kbd>Esc</kbd>
@@ -478,6 +482,7 @@ The published game can collect usage stats with Google Analytics 4 (GA4), to see
 |---|---|
 | `game_start` | none |
 | `world_start` | `world_id` |
+| `track_jump` | `world_id` (the world the galaxy map's **Start Databricks track** button jumped to) |
 | `world_complete` | `world_id`, `stars`, `accuracy_pct` |
 | `question_answered` | `world_id`, `question_type` (e.g. `mc`, `numeric`), `topic` (a topic tag such as `dns` or `dbx-pl-aws`), `correct` |
 | `journey_open` | `journey_id`, `source` (`library`, `feedback` or `hint`) |

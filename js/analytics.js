@@ -34,6 +34,7 @@
   var EVENTS = {
     game_start: {},
     world_start: { world_id: 'int' },
+    track_jump: { world_id: 'int' },
     world_complete: { world_id: 'int', stars: 'int', accuracy_pct: 'int' },
     question_answered: { world_id: 'int', question_type: 'id', topic: 'id', correct: 'bool' },
     journey_open: { journey_id: 'id', source: 'id' },
