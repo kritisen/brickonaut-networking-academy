@@ -39,14 +39,20 @@
     <nav class="nav" aria-label="Main">
       <span class="tb-stars" title="Stars earned"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4l-5.9 3.1 1.2-6.5L2.5 9.4l6.6-.9z"/></svg><b id="tb-stars">0</b></span>
       <button class="nav-btn" data-go="map"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="17" r="3"/><circle cx="18" cy="7" r="3"/><path d="M8.5 15.5C11 12 13 11 15.5 8.5" stroke-dasharray="2 2"/></svg>Galaxy map</button>
-      <button class="nav-btn" data-go="bay"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.2L3 17.8V21h3.2l6.3-6.3a4 4 0 0 0 5.2-5.4l-2.6 2.6-2.4-.6-.6-2.4z"/></svg>Repair Bay<span id="tb-bay-badge" class="badge hidden">0</span></button>
       <button class="nav-btn" data-go="journeys"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M10 8.5l5 3.5-5 3.5z"/></svg>Journeys</button>
-      <button class="nav-btn" data-go="log"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Captain's Log</button>
       <button class="nav-btn lb-nav" data-go="leaderboard" aria-label="Leaderboard"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10v5a5 5 0 0 1-10 0zM7 6H4a3 3 0 0 0 4 4M17 6h3a3 3 0 0 1-4 4M12 14v4M8 21h8l-1-3H9z"/></svg><span class="nav-label">Leaderboard</span></button>
       <!-- Pilot ID / Sign in (js/account-ui.js): stays hidden unless js/backend-config.js is set (or ?backend=mock) -->
       <button id="tb-account" class="icon-btn account-btn" type="button" aria-label="Sign in" title="Sign in" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/></svg></button>
       <button class="icon-btn settings-btn" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.84 9.17 L19.23 10.41 L21.49 10.55 L21.49 13.45 L19.23 13.59 L18.84 14.83 L18.23 15.99 L19.73 17.69 L17.69 19.73 L15.99 18.23 L14.83 18.84 L13.59 19.23 L13.45 21.49 L10.55 21.49 L10.41 19.23 L9.17 18.84 L8.01 18.23 L6.31 19.73 L4.27 17.69 L5.77 15.99 L5.16 14.83 L4.77 13.59 L2.51 13.45 L2.51 10.55 L4.77 10.41 L5.16 9.17 L5.77 8.01 L4.27 6.31 L6.31 4.27 L8.01 5.77 L9.17 5.16 L10.41 4.77 L10.55 2.51 L13.45 2.51 L13.59 4.77 L14.83 5.16 L15.99 5.77 L17.69 4.27 L19.73 6.31 L18.23 8.01Z"/><circle cx="12" cy="12" r="3.2"/></svg></button>
       <button class="icon-btn mute-btn" aria-label="Mute sound"></button>
+      <!-- Repair Bay + Captain's Log live in this menu (js/game.js initMenu). The dot = parts due for repair. -->
+      <div class="tb-menu">
+        <button id="tb-menu-btn" class="icon-btn tb-menu-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="tb-menu" aria-label="Menu: Repair Bay, Captain's Log" title="Repair Bay, Captain's Log"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span id="tb-menu-dot" class="tb-menu-dot hidden" aria-hidden="true"></span></button>
+        <div id="tb-menu" class="tb-menu-list" role="menu" aria-labelledby="tb-menu-btn" hidden>
+          <button class="tb-menu-item" type="button" role="menuitem" data-go="bay"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.2L3 17.8V21h3.2l6.3-6.3a4 4 0 0 0 5.2-5.4l-2.6 2.6-2.4-.6-.6-2.4z"/></svg><span class="tb-menu-label">Repair Bay</span><span id="tb-bay-badge" class="badge hidden">0</span></button>
+          <button class="tb-menu-item" type="button" role="menuitem" data-go="log"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg><span class="tb-menu-label">Captain's Log</span></button>
+        </div>
+      </div>
     </nav>
   </header>
 

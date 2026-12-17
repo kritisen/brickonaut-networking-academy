@@ -109,8 +109,8 @@ async function evaluate(expr) {
   return r.result.value;
 }
 async function key(k, modifiers = 0) {   // modifiers: CDP bitmask (8 = Shift)
-  const code = { Enter: 'Enter', Escape: 'Escape', ArrowRight: 'ArrowRight', ArrowLeft: 'ArrowLeft', Tab: 'Tab' }[k];
-  const vk = { Enter: 13, Escape: 27, ArrowRight: 39, ArrowLeft: 37, Tab: 9 }[k] || k.toUpperCase().charCodeAt(0);
+  const code = { Enter: 'Enter', Escape: 'Escape', ArrowRight: 'ArrowRight', ArrowLeft: 'ArrowLeft', ArrowDown: 'ArrowDown', ArrowUp: 'ArrowUp', Tab: 'Tab', ' ': 'Space' }[k];
+  const vk = { Enter: 13, Escape: 27, ArrowRight: 39, ArrowLeft: 37, ArrowDown: 40, ArrowUp: 38, Tab: 9, ' ': 32 }[k] || k.toUpperCase().charCodeAt(0);
   const base = { key: k, code: code || (/\d/.test(k) ? 'Digit' + k : 'Key' + k.toUpperCase()), windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers };
   await send('Input.dispatchKeyEvent', { type: 'keyDown', ...base, text: k.length === 1 ? k : k === 'Enter' ? '\r' : undefined });
   await send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
@@ -550,6 +550,94 @@ const CONSENT_STATE = `(() => { const c = document.getElementById('consent'), dl
 async function clickAt(sel) {
   const p = await evaluate(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
   for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x: p.x, y: p.y, button: 'left', clickCount: 1 });
+}
+// The top-right ☰ menu (Repair Bay, Captain's Log): opened by mouse and by keyboard, each screen opened from it,
+// arrow keys move, Esc closes it (and only it: the screen stays) with focus back on ☰, outside clicks and Tab out
+// close it, the damaged-part badge + dot follow the bay. Neither item is in the top bar itself any more.
+const MENU = `(() => { const l = document.getElementById('tb-menu'), b = document.getElementById('tb-menu-btn'), a = document.activeElement;
+  return { open: !l.hidden, expanded: b.getAttribute('aria-expanded'), popup: b.getAttribute('aria-haspopup'), screen: ONA.game.screen,
+    focus: a === b ? 'btn' : a && a.dataset && a.dataset.go ? a.dataset.go : a ? a.tagName.toLowerCase() + '#' + a.id : null,
+    items: [...l.querySelectorAll('[role="menuitem"]')].map((n) => n.dataset.go),
+    inBar: [...document.querySelectorAll('#topbar .nav > [data-go]')].map((n) => n.dataset.go),
+    badge: document.getElementById('tb-bay-badge').classList.contains('hidden') ? 0 : +document.getElementById('tb-bay-badge').textContent,
+    dot: !document.getElementById('tb-menu-dot').classList.contains('hidden'), due: ONA.store.bay().due.length,
+    cur: [...l.querySelectorAll('[aria-current="page"]')].map((n) => n.dataset.go) }; })()`;
+async function menuPass() {
+  const fail = (m, st) => problems.push('top-right menu: ' + m + (st ? ' ' + JSON.stringify(st) : ''));
+  const report = {};
+  await viewport(1440, 900);
+  await evaluate(`ONA.game.run = null; ONA.game.closeModal(); ONA.game.show('map'); document.activeElement && document.activeElement.blur(); true`); await sleep(400);
+  let s = await evaluate(MENU);
+  if (s.open || s.expanded !== 'false' || s.popup !== 'menu') fail('should start closed with aria-haspopup="menu" aria-expanded="false"', s);
+  if (s.items.join() !== 'bay,log') fail('menu should hold Repair Bay then Captain\'s Log', s);
+  if (s.inBar.join() !== 'map,journeys,leaderboard') fail('top bar should keep exactly Galaxy map, Journeys, Leaderboard', s);
+  if (s.badge !== s.due || s.dot !== s.due > 0) fail('badge / dot must follow the parts due for repair', s);
+  report.due = s.due;
+  // mouse: open, choose Repair Bay
+  await clickAt('#tb-menu-btn'); await sleep(150);
+  s = await evaluate(MENU);
+  if (!s.open || s.expanded !== 'true') fail('a click should open it', s);
+  await clickAt('#tb-menu [data-go="bay"]'); await waitFor(`ONA.game.screen === 'bay'`); await sleep(200);
+  s = await evaluate(MENU);
+  if (s.open || s.expanded !== 'false' || s.cur.join() !== 'bay') fail('choosing Repair Bay should open it and close the menu', s);
+  // mouse: outside click closes, screen unchanged
+  await clickAt('#tb-menu-btn'); await sleep(150);
+  await clickAt('#topbar .tb-stars'); await sleep(150);
+  s = await evaluate(MENU);
+  if (s.open || s.screen !== 'bay') fail('an outside click should close it and stay on the screen', s);
+  // mouse: Captain's Log
+  await clickAt('#tb-menu-btn'); await sleep(150);
+  await clickAt('#tb-menu [data-go="log"]'); await waitFor(`ONA.game.screen === 'log'`); await sleep(200);
+  s = await evaluate(MENU);
+  if (s.open || s.cur.join() !== 'log') fail("choosing Captain's Log should open it and close the menu", s);
+  report.mouse = 'ok';
+  // keyboard: Enter opens on the first item, ↓/↑ move, Esc closes it (not the screen) with focus back on ☰
+  await evaluate(`document.getElementById('tb-menu-btn').focus(); true`);
+  await key('Enter'); await sleep(150);
+  s = await evaluate(MENU);
+  if (!s.open || s.focus !== 'bay') fail('Enter should open it with focus on Repair Bay', s);
+  await key('ArrowDown'); await sleep(80);
+  if ((await evaluate(MENU)).focus !== 'log') fail('ArrowDown should move to Captain\'s Log');
+  await key('ArrowDown'); await sleep(80);
+  if ((await evaluate(MENU)).focus !== 'bay') fail('ArrowDown should wrap to Repair Bay');
+  await key('ArrowUp'); await sleep(80);
+  if ((await evaluate(MENU)).focus !== 'log') fail('ArrowUp should wrap to Captain\'s Log');
+  await key('Escape'); await sleep(150);
+  s = await evaluate(MENU);
+  if (s.open || s.focus !== 'btn' || s.screen !== 'log') fail('Esc should close the menu only (screen stays) and return focus to ☰', s);
+  // with the menu closed, Esc keeps its usual shortcut: back to the map
+  await key('Escape'); await waitFor(`ONA.game.screen === 'map'`).catch(() => fail('Esc with the menu closed should still go back to the map'));
+  // keyboard: Space opens, Enter chooses Repair Bay; ↓ on ☰ opens too and Enter chooses Captain's Log
+  await evaluate(`document.getElementById('tb-menu-btn').focus(); true`);
+  await key(' '); await sleep(150);
+  s = await evaluate(MENU);
+  if (!s.open || s.focus !== 'bay' || s.screen !== 'map') fail('Space should open it (and arrows must not pick worlds on the map)', s);
+  await key('Enter'); await waitFor(`ONA.game.screen === 'bay'`).catch(() => fail('Enter on Repair Bay should open it'));
+  await sleep(200);   // the screen's own [data-autofocus] (Repair Bay: Start repair run) takes focus after 60 ms
+  s = await evaluate(MENU);
+  const landed = await evaluate(`(() => { const a = document.activeElement; return a === document.getElementById('tb-menu-btn') || !!(a && a.closest('#screen-bay')); })()`);
+  if (s.open || !landed) fail('after a keyboard choice the menu closes and focus is on ☰ or the new screen', s);
+  const sel = await evaluate(`ONA.game.selected`);
+  await evaluate(`document.getElementById('tb-menu-btn').focus(); true`);
+  await key('ArrowDown'); await sleep(150);
+  s = await evaluate(MENU);
+  if (!s.open || s.focus !== 'bay') fail('ArrowDown on ☰ should open it on the first item', s);
+  await key('ArrowDown'); await key('Enter'); await waitFor(`ONA.game.screen === 'log'`).catch(() => fail('Enter on Captain\'s Log should open it'));
+  if ((await evaluate(`ONA.game.selected`)) !== sel) fail('menu arrow keys changed the selected world');
+  // keyboard: Tab moves through the items, then out of the menu, which closes it
+  await evaluate(`document.getElementById('tb-menu-btn').focus(); true`);
+  await key('Enter'); await sleep(100); await key('Tab'); await sleep(80);
+  if ((await evaluate(MENU)).focus !== 'log') fail('Tab should move from Repair Bay to Captain\'s Log');
+  await key('Tab'); await sleep(150);
+  s = await evaluate(MENU);
+  if (s.open) fail('Tab out of the menu should close it', s);
+  report.keyboard = 'ok';
+  // other ways in still work: the debrief / hash / ONA.game.show entry points go straight to the screens
+  await evaluate(`ONA.game.show('map'); ONA.game.show('bay'); true`);
+  if ((await evaluate(`ONA.game.screen`)) !== 'bay') fail('ONA.game.show(bay) broke');
+  await evaluate(`ONA.game.show('map'); true`); await sleep(300);
+  report.topbarWidthsOk = await topbarCheck('with the ☰ menu');
+  console.log('Top-right menu:', JSON.stringify(report));
 }
 async function consentPass(H) {
   const server = await startServer(CONSENT_ID);
@@ -1272,6 +1360,7 @@ try {
   audioLog.hangar = { modules: bayShip.want.length, labels: bayShip.labels };
   await evaluate(`ONA.game.show('log'); true`); await sleep(1200); await shot('13-captains-log');
   await evaluate(`document.getElementById('screen-log').scrollTop = 700; true`); await sleep(400); await shot('14-captains-log-lower');
+  await menuPass();
 
   // Repair run works
   await evaluate(`ONA.game.show('bay'); true`); await sleep(300);

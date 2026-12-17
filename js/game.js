@@ -32,6 +32,7 @@
     // leaving the mission for a menu cancels any run-ending sequence still in flight (alarms, dialog, debrief)
     if (name !== 'mission' && name !== 'debrief') cancelSeq();
     if (G.screen === name) return;
+    if (G.closeMenu) G.closeMenu();
     // focus left on a control of the screen we're leaving (e.g. the mission's Map button) must not survive into the
     // next visit of that screen, where Enter would press it again instead of locking in an answer
     var ae = document.activeElement;
@@ -230,11 +231,55 @@
     $('#tb-xpbar').style.setProperty('--v', rk.progress);
     $('#tb-xpnext').textContent = rk.next ? rk.toNext.toLocaleString() + ' XP to ' + rk.next : 'Max rank';
     $('#tb-stars').textContent = t.stars + ' / ' + ONA.LEVELS.filter(function (l) { return !l.bonus; }).length * 3;
-    var b = $('#tb-bay-badge'); b.textContent = bay.due.length; b.classList.toggle('hidden', !bay.due.length);
-    $$('.nav-btn').forEach(function (n) { n.classList.toggle('current', n.dataset.go === G.screen); });
+    var b = $('#tb-bay-badge'), due = bay.due.length; b.textContent = due; b.classList.toggle('hidden', !due);
+    $('#tb-menu-dot').classList.toggle('hidden', !due);
+    $('#tb-menu-btn').setAttribute('aria-label', 'Menu: Repair Bay' + (due ? ' (' + due + (due === 1 ? ' part' : ' parts') + ' to repair)' : '') + ', Captain\'s Log');
+    $$('.nav-btn, .tb-menu-item').forEach(function (n) {
+      var cur = n.dataset.go === G.screen;
+      n.classList.toggle('current', cur);
+      if (n.classList.contains('tb-menu-item')) { if (cur) n.setAttribute('aria-current', 'page'); else n.removeAttribute('aria-current'); }
+    });
+    $('#tb-menu-btn').classList.toggle('current', G.screen === 'bay' || G.screen === 'log');
     syncMute();
   }
   G.renderTopbar = renderTopbar;
+
+  // ------------------------------------------------------------------ top-right menu (Repair Bay, Captain's Log)
+  // Menu button pattern: Enter / Space / ↓ open it on the first item (↑ on the last), ↑ ↓ Home End and Tab move,
+  // Esc closes and returns focus to ☰. It closes on an outside tap/click, when focus leaves it and after a choice.
+  // Keys it handles stop here, so they never reach onKey (Esc = back to map, arrows = pick world on the map).
+  function menuItems() { return $$('#tb-menu .tb-menu-item'); }
+  function menuOpen() { return !$('#tb-menu').hidden; }
+  function openMenu(focusLast) {
+    var btn = $('#tb-menu-btn');
+    $('#tb-menu').hidden = false; btn.setAttribute('aria-expanded', 'true');
+    var it = menuItems(); if (it.length) it[focusLast ? it.length - 1 : 0].focus({ preventScroll: true });
+  }
+  function closeMenu(returnFocus) {
+    var list = $('#tb-menu'), btn = $('#tb-menu-btn'); if (!list || list.hidden) return;
+    var had = list.contains(document.activeElement);
+    list.hidden = true; btn.setAttribute('aria-expanded', 'false');
+    if (returnFocus || (had && returnFocus !== false)) btn.focus({ preventScroll: true });   // undefined: only if focus was inside
+  }
+  G.closeMenu = closeMenu;
+  function initMenu() {
+    var wrap = $('.tb-menu'), btn = $('#tb-menu-btn');
+    btn.addEventListener('click', function () { sfx.click(); if (menuOpen()) closeMenu(true); else openMenu(false); });
+    menuItems().forEach(function (it) { it.addEventListener('click', function () { closeMenu(true); }); });
+    wrap.addEventListener('keydown', function (e) {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      var k = e.key, it = menuItems(), i = it.indexOf(document.activeElement), open = menuOpen();
+      if (k === 'Escape') { if (!open) return; closeMenu(true); }
+      else if (e.target === btn && (k === 'ArrowDown' || k === 'ArrowUp')) openMenu(k === 'ArrowUp');
+      else if (i >= 0 && (k === 'ArrowDown' || k === 'ArrowUp')) it[(i + (k === 'ArrowDown' ? 1 : -1) + it.length) % it.length].focus();
+      else if (i >= 0 && (k === 'Home' || k === 'End')) it[k === 'Home' ? 0 : it.length - 1].focus();
+      else return;
+      e.preventDefault(); e.stopPropagation();
+    });
+    // outside tap / click (capture: before anything else reacts), or focus moving elsewhere (Tab out)
+    document.addEventListener('pointerdown', function (e) { if (menuOpen() && !wrap.contains(e.target)) closeMenu(false); }, true);
+    document.addEventListener('focusin', function (e) { if (menuOpen() && !wrap.contains(e.target)) closeMenu(false); });
+  }
 
   function syncMute() {
     syncSoundChip();
@@ -1682,6 +1727,7 @@
     $$('[data-go]').forEach(function (b) {
       b.addEventListener('click', function () { sfx.click(); var go = b.dataset.go; if (G.run && !G.run.over) return; show(go); });
     });
+    initMenu();   // after the [data-go] wiring: a menu item navigates first, then closes the menu
     $$('.settings-btn').forEach(function (b) { b.addEventListener('click', function () { sfx.click(); openSettings(); }); });
     $$('.mute-btn').forEach(function (b) { b.addEventListener('click', toggleMute); });
     $('#consent-yes').addEventListener('click', function () { answerConsent(true); });
