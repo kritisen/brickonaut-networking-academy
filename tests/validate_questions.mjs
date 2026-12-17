@@ -160,7 +160,7 @@ function checkItem(q, id, ctx) {
 
 const ids = new Set();
 const perLevel = {};
-const ctx = { types: { mc: 0, multi: 0, numeric: 0, order: 0, diagram: 0, multipart: 0 }, recomputed: 0 };
+const ctx = { types: { mc: 0, multi: 0, numeric: 0, order: 0, diagram: 0, multipart: 0 }, recomputed: 0, dbxFramed: {} };
 const levelIds = new Set(ONA.LEVELS.map((l) => l.id));
 if (levelIds.size !== ONA.LEVELS.length) fail('duplicate level ids');
 ONA.LEVELS.forEach((l) => { if (!l.name || !l.art) err('level ' + l.id, 'level needs name + art'); });
@@ -184,12 +184,16 @@ for (const q of ONA.QUESTIONS) {
   urls.forEach((u) => { if (!/^https:\/\/[^\s/]+\.[^\s/]+\//.test(u)) err(id, 'source URL must be an https URL: ' + u); });
   [q.docs].flat().forEach((u) => { if (u !== undefined && !/^https:/.test(u)) err(id, 'docs entries must be URLs: ' + u); });
   const dbxUrls = urls.filter((u) => DOC_HOSTS.some((re) => re.test(u)));
-  if (topic && topic.dbx && !dbxUrls.length) err(id, 'Databricks-topic question has no Databricks docs URL (source or docs)');
+  // A fundamentals question set in a Databricks context (its text names Databricks) is held to the
+  // same rule as a dbx-* topic: it must cite Databricks docs, one per cloud it is about.
+  const needsDbx = !!(topic && (topic.dbx || /Databricks/.test(textOf(q))));
+  if (needsDbx && !dbxUrls.length) err(id, topic.dbx ? 'Databricks-topic question has no Databricks docs URL (source or docs)' : 'question mentions Databricks but cites no Databricks docs URL (source or docs)');
+  if (needsDbx) ctx.dbxFramed[q.level] = (ctx.dbxFramed[q.level] || 0) + 1;
   // One Databricks docs URL per cloud the question is about, and no docs from a cloud it isn't about.
   const clouds = questionClouds(q);
   if (clouds.length) {
     const cited = new Set(dbxUrls.map(urlCloud).filter(Boolean));
-    if (topic && topic.dbx) clouds.forEach((c) => { if (!cited.has(c)) err(id, `mentions ${c.toUpperCase()} but cites no ${c.toUpperCase()} Databricks docs URL`); });
+    if (needsDbx) clouds.forEach((c) => { if (!cited.has(c)) err(id, `mentions ${c.toUpperCase()} but cites no ${c.toUpperCase()} Databricks docs URL`); });
     dbxUrls.forEach((u) => { const uc = urlCloud(u); if (uc && !clouds.includes(uc)) err(id, `${clouds.join('+').toUpperCase()} question cites a ${uc.toUpperCase()} docs URL: ${u}`); });
   }
   const lvl = ONA.LEVELS.find((l) => l.id === q.level);
@@ -349,6 +353,7 @@ for (const l of ONA.LEVELS) {
   console.log(`${String(l.id).padEnd(6)} ${l.name.padEnd(23)} ${String(s.total).padEnd(10)} ${s.parts}${l.bonus ? '  (bonus slot)' : ''}`);
 }
 console.log('Total questions:', ONA.QUESTIONS.length);
+console.log('Databricks-framed (dbx topic or names Databricks, cites its docs):', ONA.LEVELS.map((l) => `W${l.id} ${ctx.dbxFramed[l.id] || 0}/${(perLevel[l.id] || { total: 0 }).total}`).join(' · '));
 console.log('By type (multipart parts counted by their own type too):', JSON.stringify(ctx.types));
 console.log('CIDR/numeric answers recomputed from calc:', ctx.recomputed);
 const mapped = ONA.QUESTIONS.filter((q) => q.fig && q.concept).length;
