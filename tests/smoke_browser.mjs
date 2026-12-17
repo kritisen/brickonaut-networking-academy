@@ -285,6 +285,118 @@ async function polishShot(name) {
   writeFileSync(join(shotDir, 'polish', name + '.jpg'), Buffer.from(r.data, 'base64'));
   console.log('  screenshot', 'screenshots/polish/' + name + '.jpg');
 }
+// Galaxy map learning tracks: the banner (two tracks + "Start Databricks track → World 4"), the map bands, the
+// jump by mouse and by keyboard (selects World 4, focus on Launch, one track_jump event), the Free roam-off path
+// (World 4 locked: the card offers "Turn on Free roam", which unlocks it), and the bigger Databricks badges on
+// worlds 4–6 (size, and clear of each planet's name and stars). Runs on a scratch save, then restores the player's.
+const TRACKS_STATE = `(() => {
+  const b = document.querySelector('#btn-track-dbx'), banner = document.querySelector('#map-tracks'), stage = document.querySelector('#map-stage');
+  const r = b && b.getBoundingClientRect(), br = banner.getBoundingClientRect(), sr = stage.getBoundingClientRect();
+  return { text: banner.textContent.replace(/\\s+/g, ' ').trim(), label: b && b.getAttribute('aria-label'), btnText: b && b.textContent.replace(/\\s+/g, ' ').trim(),
+    btn: r && { w: Math.round(r.width), h: Math.round(r.height), on: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight, tab: b.tabIndex },
+    bannerBottom: Math.round(br.bottom), stageTop: Math.round(sr.top), bannerRight: Math.round(br.right), vw: innerWidth, docW: document.documentElement.scrollWidth,
+    bands: [...document.querySelectorAll('#galaxy .track-band')].map(g => g.getAttribute('class').replace('track-band ', '') + ':' + g.querySelector('.tb-label').textContent),
+    bandMark: !!document.querySelector('#galaxy .track-band.databricks svg.dbx-mark'), bannerMark: (document.querySelector('#map-tracks img.mt-mark') || {}).getAttribute ? document.querySelector('#map-tracks img.mt-mark').getAttribute('src') : null,
+    selected: ONA.game.selected, title: (document.querySelector('#mission-card .mc-title') || {}).textContent, focus: document.activeElement && document.activeElement.id };
+})()`;
+const DBX_BADGES = `(() => [...document.querySelectorAll('#galaxy .planet')].map(p => {
+  const m = p.querySelector('.pl-dbx svg.dbx-mark'), lvl = +p.dataset.level;
+  if (!m) return { lvl, mark: false };
+  const mr = m.getBoundingClientRect(), badge = p.querySelector('.pl-dbx circle:not(.pl-dbx-glow)').getBoundingClientRect();
+  const hit = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+  const name = p.querySelector('.pl-name').getBoundingClientRect(), num = p.querySelector('.pl-num').getBoundingClientRect(), stars = p.querySelector('.pl-stars');
+  return { lvl, mark: true, units: +m.getAttribute('height'), px: Math.round(mr.height * 10) / 10, src: m.querySelector('path').getAttribute('d') === ONA.brand.MARK_PATH && m.querySelector('path').getAttribute('fill'),
+    coversText: hit(badge, name) || hit(badge, num) || (stars ? hit(badge, stars.getBoundingClientRect()) : false) };
+}))()`;
+// The ship parked at world `lvl` (bob animation paused at its highest point, -6 px) vs that world's badge, halo included.
+const SHIP_VS_BADGE = (lvl) => `(() => {
+  const p = document.querySelector('#galaxy .planet[data-level="${lvl}"]'), halo = p && p.querySelector('.pl-dbx .pl-dbx-glow'), ship = document.querySelector('#map-ship > svg');
+  if (!halo || !ship) return { lvl: ${lvl}, missing: true };
+  const a = halo.getBoundingClientRect(), s = ship.getBoundingClientRect(), k = s.height / 47, lift = 6 * k;   // 47 = ship height in map units
+  const b = { left: s.left, right: s.right, top: s.top - lift, bottom: s.bottom + lift };
+  return { lvl: ${lvl}, hit: a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom, gap: Math.round(a.top - b.bottom) };
+})()`;
+async function trackPass() {
+  const saved = await evaluate(`ONA.store.exportJSON()`);
+  const sel = await evaluate(`ONA.game.selected`);
+  const log = {};
+  await viewport(1440, 900);
+  await evaluate(`ONA.store.reset(); ONA.store.setting('freeRoam', true); ONA.game.run = null; ONA.game.selected = 1; ONA.game.show('title'); ONA.game.show('map'); true`); await sleep(900);
+  // spy on track() for this pass
+  await evaluate(`(() => { if (!window.__trackOrig) window.__trackOrig = ONA.analytics.track; window.__tj = []; ONA.analytics.track = (n, p) => { window.__tj.push([n, p || {}]); return window.__trackOrig(n, p); }; return true; })()`);
+  const s0 = await evaluate(TRACKS_STATE);
+  log.banner = s0.text;
+  for (const want of ['Worlds 1–3', 'Networking fundamentals', 'Worlds 4–6', 'Databricks networking', 'Start Databricks track']) {
+    if (!s0.text.toLowerCase().includes(want.toLowerCase())) problems.push('map tracks banner should say "' + want + '": ' + s0.text);
+  }
+  if (!s0.btn || s0.btn.h < 44 || s0.btn.w < 44 || !s0.btn.on || s0.btn.tab < 0) problems.push('"Start Databricks track" button missing, off-screen, untabbable or under 44 px: ' + JSON.stringify(s0.btn));
+  if (!/World 4/.test(s0.btnText || '') || !/^Start Databricks track, World 4: /.test(s0.label || '')) problems.push('jump button label should name World 4: ' + JSON.stringify([s0.btnText, s0.label]));
+  if (s0.stageTop < s0.bannerBottom) problems.push(`desktop: the map (top ${s0.stageTop}) must start below the tracks banner (bottom ${s0.bannerBottom})`);
+  if (s0.docW > s0.vw) problems.push('desktop map: horizontal page overflow ' + s0.docW);
+  if (s0.bannerMark !== 'assets/databricks-mark.svg') problems.push('tracks banner should use the official mark asset: ' + s0.bannerMark);
+  if (s0.bands.length !== 2 || !/^fundamentals:NETWORKING FUNDAMENTALS · WORLDS 1–3$/.test(s0.bands[0]) || !/^databricks:DATABRICKS NETWORKING · WORLDS 4–6$/.test(s0.bands[1]) || !s0.bandMark)
+    problems.push('map should group worlds 1–3 and 4–6 in two labelled bands (Databricks band with the mark): ' + JSON.stringify(s0.bands));
+  // the Databricks badges: worlds 4–6 only, at least 36 map units (was 20) and >= 20 px on a 1440 px screen, the
+  // official path in Lava, and never over the planet's mission number, name or stars
+  const badges = await evaluate(DBX_BADGES);
+  log.badges = badges.filter((b) => b.mark).map((b) => b.lvl + ':' + b.px + 'px');
+  for (const b of badges) {
+    const dbxWorld = [4, 5, 6].includes(b.lvl);
+    if (dbxWorld !== b.mark) { problems.push(`world ${b.lvl}: Databricks badge ${b.mark ? 'should not be' : 'missing'} on the map`); continue; }
+    if (!b.mark) continue;
+    if (b.units < 36 || b.px < 20) problems.push(`world ${b.lvl}: Databricks mark too small (${b.units} units, ${b.px}px; want >= 36 units / 20px)`);
+    if (b.src !== '#FF3621') problems.push(`world ${b.lvl}: map mark must be the official path in Lava #FF3621`);
+    if (b.coversText) problems.push(`world ${b.lvl}: Databricks badge overlaps the planet's label, name or stars`);
+  }
+  // ship clearance: park the ship at each Databricks world in turn; its badge (with the halo) never touches the ship
+  log.shipGap = [];
+  for (const lvl of [4, 5, 6]) {
+    await evaluate(`ONA.store.state.shipAt = ${lvl}; ONA.game.selected = ${lvl}; ONA.game.show('title'); ONA.game.show('map'); true`); await sleep(700);
+    const sv = await evaluate(SHIP_VS_BADGE(lvl));
+    log.shipGap.push(lvl + ':' + sv.gap + 'px');
+    if (sv.missing || sv.hit) problems.push(`world ${lvl}: Databricks badge overlaps the parked ship: ` + JSON.stringify(sv));
+  }
+  await evaluate(`ONA.store.state.shipAt = 1; ONA.game.selected = 1; ONA.game.show('title'); ONA.game.show('map'); true`); await sleep(700);
+  if (SHOTS) {
+    await sleep(300); await polishShot('07-galaxy-map-tracks');
+  }
+  // mouse: one click selects World 4, opens its card and puts focus on Launch; one track_jump { world_id: 4 }
+  await evaluate(`document.querySelector('#btn-track-dbx').click(); true`); await sleep(500);
+  const s1 = await evaluate(TRACKS_STATE);
+  const ev1 = await evaluate(`window.__tj.filter(e => e[0] === 'track_jump')`);
+  if (s1.selected !== 4 || s1.title !== 'Mars Colony' || s1.focus !== 'btn-launch') problems.push('jump should select World 4 (Mars Colony) with focus on Launch: ' + JSON.stringify({ selected: s1.selected, title: s1.title, focus: s1.focus }));
+  if (ev1.length !== 1 || JSON.stringify(ev1[0][1]) !== '{"world_id":4}') problems.push('jump should call track("track_jump", { world_id: 4 }) once: ' + JSON.stringify(ev1));
+  if ((await evaluate(`ONA.store.state.shipAt`)) !== 4) problems.push('jump should fly the ship to World 4 (saved shipAt)');
+  if (SHOTS) { await sleep(1300); await polishShot('08-galaxy-map-track-jump'); }
+  // keyboard: Tab-reachable, Enter on it jumps (and doesn't launch); a second Enter on Launch starts World 4
+  // real Tab presses from the top of the page (nothing focused) until the jump button has focus
+  await evaluate(`ONA.game.selected = 1; ONA.game.show('title'); ONA.game.show('map'); document.activeElement && document.activeElement.blur(); true`); await sleep(500);
+  let tabs = 0;
+  for (; tabs < 40 && (await evaluate(`document.activeElement && document.activeElement.id`)) !== 'btn-track-dbx'; tabs++) { await key('Tab'); await sleep(40); }
+  if ((await evaluate(`document.activeElement && document.activeElement.id`)) !== 'btn-track-dbx') problems.push('Tab never reached the "Start Databricks track" button (40 presses)');
+  log.tabsToJump = tabs;
+  await key('Enter'); await sleep(500);
+  const s2 = await evaluate(TRACKS_STATE);
+  if (s2.selected !== 4 || s2.focus !== 'btn-launch' || (await evaluate(`ONA.game.screen`)) !== 'map') problems.push('Enter on the jump button should select World 4 and focus Launch (still on the map): ' + JSON.stringify({ selected: s2.selected, focus: s2.focus }));
+  await key('Enter'); await sleep(400);
+  const launched = await evaluate(`({ screen: ONA.game.screen, lvl: ONA.game.run && ONA.game.run.level && ONA.game.run.level.id })`);
+  if (launched.screen !== 'mission' || launched.lvl !== 4) problems.push('Enter on Launch after the jump should start World 4: ' + JSON.stringify(launched));
+  await clearDialogs(); await evaluate(`ONA.game.run = null; ONA.game.show('map'); true`); await sleep(300);
+  // Free roam off and World 4 locked: the jump still selects it, the card says why and offers Free roam (focused)
+  await evaluate(`ONA.store.reset(); ONA.store.setting('freeRoam', false); ONA.game.run = null; ONA.game.selected = 1; ONA.game.show('title'); ONA.game.show('map'); true`); await sleep(600);
+  await evaluate(`document.querySelector('#btn-track-dbx').click(); true`); await sleep(500);
+  const s3 = await evaluate(`({ sel: ONA.game.selected, launch: !!document.querySelector('#btn-launch'), fr: !!document.querySelector('#btn-freeroam'), focus: document.activeElement && document.activeElement.id,
+    msg: (document.querySelector('#mission-card .mc-locked') || {}).textContent || '' })`);
+  if (s3.sel !== 4 || s3.launch || !s3.fr || s3.focus !== 'btn-freeroam' || !/Free roam/.test(s3.msg)) problems.push('jump with Free roam off: World 4 locked card with a focused "Turn on Free roam" button: ' + JSON.stringify(s3));
+  await key('Enter'); await sleep(500);
+  const s4 = await evaluate(`({ free: ONA.store.state.settings.freeRoam, launch: !!document.querySelector('#btn-launch'), focus: document.activeElement && document.activeElement.id, sel: ONA.game.selected,
+    ev: window.__tj.filter(e => e[0] === 'settings_change').map(e => e[1].setting) })`);
+  if (!s4.free || !s4.launch || s4.focus !== 'btn-launch' || s4.sel !== 4 || s4.ev.join() !== 'freeRoam') problems.push('"Turn on Free roam" should unlock World 4, focus Launch and log one settings_change: ' + JSON.stringify(s4));
+  // restore the player's save, analytics and screen
+  await evaluate(`ONA.analytics.track = window.__trackOrig; ONA.store.importJSON(${JSON.stringify(saved)}); ONA.game.selected = ${JSON.stringify(sel)}; ONA.game.run = null; ONA.game.show('title'); ONA.game.show('map'); true`); await sleep(400);
+  console.log('Map tracks:', JSON.stringify(log));
+}
+
 async function polishShots() {
   if (!SHOTS) return;
   mkdirSync(join(shotDir, 'polish'), { recursive: true });
@@ -1147,6 +1259,7 @@ try {
   await evaluate(`ONA.store.setting('freeRoam', false); ONA.game.run = null; ONA.game.selected = 4; ONA.game.show('map'); true`);
   await sleep(1500); await shot('11-galaxy-map-progress');
   await polishShots();
+  await trackPass();
   await evaluate(`ONA.store.setting('freeRoam', false); ONA.game.run = null; ONA.game.selected = 4; ONA.game.show('map'); true`); await sleep(600);
   await evaluate(`ONA.game.show('bay'); true`); await sleep(900); await shot('12-repair-bay');
   // Repair Bay = hangar: one damaged module on the docked ship (and one callout + list row) per module in the bay

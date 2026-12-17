@@ -147,6 +147,20 @@ test('http (local server) also works; events are queued with their params', () =
   assert.deepEqual(plain(t.events()), [['event', 'world_start', { world_id: 3 }], ['event', 'repair_run_start', {}]]);
 });
 
+test('track_jump (galaxy map "Start Databricks track"): only the world id goes out', () => {
+  const t = boot({ id: TEST_ID, protocol: 'http:' });
+  assert.deepEqual(plain(t.A.EVENTS.track_jump), { world_id: 'int' });
+  assert.equal(t.A.track('track_jump', { world_id: 4, track: 'databricks', name: 'Mars Colony' }), true);
+  assert.deepEqual(plain(t.events()), [['event', 'track_jump', { world_id: 4 }]]);
+  assert.deepEqual(plain(t.A._clean('track_jump', { world_id: 'Mars Colony' })), {});
+  assert.deepEqual(plain(t.A._clean('track_jump', { world_id: -4 })), {});
+});
+
+test('track_jump is off like every other event: over file:// and with no id', () => {
+  assert.equal(boot({ id: TEST_ID, protocol: 'file:' }).A.track('track_jump', { world_id: 4 }), false);
+  assert.equal(boot({ protocol: 'http:' }).A.track('track_jump', { world_id: 4 }), false);
+});
+
 test('unknown events are dropped', () => {
   const t = boot({ id: TEST_ID });
   assert.equal(t.A.track('purchase', { value: 9 }), false);

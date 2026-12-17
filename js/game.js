@@ -443,6 +443,72 @@
   // ------------------------------------------------------------------ galaxy map
   var mapShipPos = null, shipAnim = 0;
 
+  // The two learning tracks on the galaxy map. Fixed world ranges (not derived from the question bank), so the
+  // banner and the map bands say the same thing whatever the topic mix of a world. `start` = where the track's
+  // jump button takes you. Worlds not listed (bonus levels) belong to no track.
+  var TRACKS = [
+    { key: 'fundamentals', label: 'Networking fundamentals', short: 'Fundamentals', worlds: [1, 2, 3], accent: '#4fd1ff' },
+    { key: 'databricks', label: 'Databricks networking', short: 'Databricks', worlds: [4, 5, 6], start: 4, accent: '#FF3621', dbx: true }
+  ];
+  G.TRACKS = TRACKS;
+  function trackRange(t) { return t.worlds[0] + '–' + t.worlds[t.worlds.length - 1]; }
+
+  // Banner above the map: what each track covers and a one-tap jump into the Databricks track. The jump only
+  // selects World 4 (ship flies there, map pans, card opens) and moves focus to Launch, so one more tap/Enter
+  // starts it; with Free roam off and World 4 still locked, the card explains why and offers "Turn on Free roam".
+  function renderTracks() {
+    var el = $('#map-tracks'); if (!el) return;
+    var dbx = TRACKS[1], start = U.level(dbx.start);
+    function name(t) { return '<b class="mt-name"><span class="mt-long">' + t.label + '</span><span class="mt-short">' + t.short + '</span></b>'; }
+    function worlds(t) { return '<span class="mt-k"><span class="mt-kw">Worlds </span>' + trackRange(t) + '</span>'; }
+    el.innerHTML = '<div class="mt-list">' +
+      '<div class="mt-track mt-fund" style="--accent:' + TRACKS[0].accent + '"><span class="mt-txt">' + worlds(TRACKS[0]) + name(TRACKS[0]) + '</span></div>' +
+      '<div class="mt-track mt-dbx" style="--accent:' + dbx.accent + '"><img class="mt-mark" src="assets/databricks-mark.svg" alt="" width="20" height="22">' +
+        '<span class="mt-txt">' + worlds(dbx) + name(dbx) + '<span class="mt-note">Know the basics? Jump straight in.</span></span></div></div>' +
+      (start ? '<button id="btn-track-dbx" class="btn primary mt-go" type="button" aria-label="Start Databricks track, World ' + start.id + ': ' + esc(start.name) + '">' +
+        '<span class="mt-go-a">Start Databricks track</span> <span class="mt-go-b"><span class="mt-arrow" aria-hidden="true">→</span> World ' + start.id + '</span></button>' : '');
+    var b = $('#btn-track-dbx');
+    if (b) b.addEventListener('click', function () { jumpToTrack('databricks'); });
+    syncTracksHeight();
+  }
+  // The absolute-positioned layouts (desktop, iPad, phone landscape) start the map under the banner; it can wrap
+  // to two rows, so its real height goes into --tracks-h. Phones (portrait) stack it in the flex column instead.
+  function syncTracksHeight() {
+    var el = $('#map-tracks'), scr = $('#screen-map');
+    if (el && scr && el.offsetHeight > 0) scr.style.setProperty('--tracks-h', el.offsetHeight + 'px');
+  }
+  if (typeof ResizeObserver !== 'undefined') {
+    var tracksRO = new ResizeObserver(function () { syncTracksHeight(); });
+    document.addEventListener('DOMContentLoaded', function () { var el = $('#map-tracks'); if (el) tracksRO.observe(el); });
+    if (document.readyState !== 'loading' && $('#map-tracks')) tracksRO.observe($('#map-tracks'));
+  }
+  function jumpToTrack(key) {
+    var t = TRACKS.filter(function (x) { return x.key === key; })[0], l = t && U.level(t.start);
+    if (!l) return;
+    track('track_jump', { world_id: l.id });
+    selectLevel(l.id, true);
+    var target = $('#btn-launch') || $('#btn-freeroam');
+    if (target) target.focus({ preventScroll: true });
+  }
+  G.jumpToTrack = jumpToTrack;
+
+  // Subtle bands behind each track's worlds on the map, with a bracket + label along the top (decorative: the
+  // banner above carries the same text for screen readers).
+  function trackBands(main) {
+    return '<g class="tracks" aria-hidden="true">' + TRACKS.map(function (t) {
+      var ls = main.filter(function (l) { return t.worlds.indexOf(l.id) >= 0; });
+      if (!ls.length) return '';
+      var x0 = Math.min.apply(null, ls.map(function (l) { return l.map.x; })) - 120;
+      var x1 = Math.max.apply(null, ls.map(function (l) { return l.map.x; })) + 120;
+      var label = (t.label + ' · Worlds ' + trackRange(t)).toUpperCase(), tx = x0 + 18;
+      return '<g class="track-band ' + t.key + '" style="--accent:' + t.accent + '">' +
+        '<rect x="' + x0 + '" y="96" width="' + (x1 - x0) + '" height="786" rx="36"/>' +
+        '<path class="tb-bracket" d="M' + (x0 + 8) + ' 112V96H' + (x1 - 8) + 'V112"/>' +
+        (t.dbx && ONA.brand ? ONA.brand.markAt(x0 + 32, 75, 26) : '') +
+        '<text class="tb-label" x="' + (t.dbx && ONA.brand ? tx + 34 : tx) + '" y="84">' + label + '</text></g>';
+    }).join('') + '</g>';
+  }
+
   function planetR(l) { return l.boss ? 78 : l.bonus ? 50 : 64; }
   function shipAnchor(l) { return { x: l.map.x - planetR(l) * 0.2, y: l.map.y - planetR(l) - 40 }; }
 
@@ -456,6 +522,16 @@
         (p2.x - (p3.x - p1.x) / 6).toFixed(1) + ' ' + (p2.y - (p3.y - p1.y) / 6).toFixed(1) + ' ' + p2.x + ' ' + p2.y;
     }
     return d;
+  }
+
+  // Databricks mark on a dark badge at the planet's right shoulder (about 35° above horizontal): clear of the ship
+  // parked above the planet and of the mission label, name and stars below it. DBX_BADGE = badge radius and mark
+  // height in map units (tests/smoke_browser.mjs checks the rendered size).
+  var DBX_BADGE = { r: 29, mark: 36 };
+  function dbxBadge(r) {
+    var cx = (r * 0.86).toFixed(1), cy = (-r * 0.56).toFixed(1);
+    return '<g class="pl-dbx" aria-hidden="true"><circle class="pl-dbx-glow" cx="' + cx + '" cy="' + cy + '" r="' + (DBX_BADGE.r + 5) + '"/>' +
+      '<circle cx="' + cx + '" cy="' + cy + '" r="' + DBX_BADGE.r + '"/>' + ONA.brand.markAt(+cx, +cy, DBX_BADGE.mark) + '</g>';
   }
 
   function renderMap() {
@@ -478,6 +554,7 @@
       var r = Math.hypot(l.map.x - sun.x, l.map.y - sun.y);
       svg += '<circle class="orbit" cx="' + sun.x + '" cy="' + sun.y + '" r="' + r.toFixed(0) + '"/>';
     });
+    svg += trackBands(main);
     svg += '<path class="route" d="' + routePath(pts) + '"/>';
     svg += '<path class="route done" d="' + doneD + '"/>';
     svg += '<path class="route flow" d="' + doneD + '"/>';
@@ -494,7 +571,7 @@
         '<circle class="hit" r="' + (r + 30) + '"/>' +
         '<g class="reticle"><circle r="' + (r + 18) + '"/><path d="M0 ' + -(r + 26) + 'v12M0 ' + (r + 26) + 'v-12M' + -(r + 26) + ' 0h12M' + (r + 26) + ' 0h-12"/></g>' +
         '<svg x="' + -r * 1.55 + '" y="' + -r * 1.55 + '" width="' + r * 3.1 + '" height="' + r * 3.1 + '" viewBox="-110 -110 220 220" class="planet-art">' + art.planet(l.art).replace(/^<svg[^>]*>|<\/svg>$/g, '') + '</svg>' +
-        (dbx ? '<g class="pl-dbx" aria-hidden="true"><circle cx="' + (r * 0.74).toFixed(1) + '" cy="' + (-r * 0.74).toFixed(1) + '" r="17"/>' + ONA.brand.markAt(r * 0.74, -r * 0.74, 20) + '</g>' : '') +
+        (dbx ? dbxBadge(r) : '') +
         (un ? '' : '<g class="lock">' + '<circle r="20"/>' + '<g transform="translate(-12 -12)"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></g></g>') +
         '<text class="pl-num" y="' + (r + 40) + '">' + (l.bonus ? 'BONUS' : 'MISSION ' + String(l.id).padStart(2, '0')) + '</text>' +
         '<text class="pl-name" y="' + (r + 64) + '">' + esc(l.name) + '</text>' +
@@ -506,6 +583,7 @@
     svg += '<g id="map-ship" aria-hidden="true">' + art.ship('x="-56" y="-24" width="112" height="47"') + '</g>';
     svg += '</svg>';
     $('#map-stage').innerHTML = svg;
+    renderTracks();
 
     var at = U.level(store.state.shipAt) || main[0];
     mapShipPos = shipAnchor(at);
@@ -591,7 +669,9 @@
       (canPlay
         ? '<div class="mc-actions"><button class="btn primary big" id="btn-launch" data-autofocus>Launch mission <kbd>Enter</kbd></button>' +
           '<button class="btn ghost" id="btn-train" title="Practice 10 questions from this world without shields or stars">Training sim</button></div>'
-        : '<div class="mc-locked">' + art.lockIcon() + '<p>' + lockMsg + '</p></div>');
+        : '<div class="mc-locked">' + art.lockIcon() + '<div><p>' + lockMsg + '</p>' +
+          // a locked world with questions: one tap turns Free roam on (the same switch as in Settings)
+          (qs.length ? '<button class="btn ghost small mc-freeroam" id="btn-freeroam" type="button">Turn on Free roam</button>' : '') + '</div></div>');
     var card = $('#mission-card');
     card.innerHTML = h;
     card.style.setProperty('--accent', l.accent);
@@ -599,6 +679,12 @@
       $('#btn-launch').addEventListener('click', launchSelected);
       $('#btn-train').addEventListener('click', function () { startRun(l, 'drill'); });
     }
+    var fr = $('#btn-freeroam');
+    if (fr) fr.addEventListener('click', function () {
+      store.setting('freeRoam', true); track('settings_change', { setting: 'freeRoam' }); sfx.click();
+      renderMap(); toast('Free roam on: every world is open');
+      var lb = $('#btn-launch'); if (lb) lb.focus({ preventScroll: true });
+    });
   }
 
   // Level-card chips: only the boss clock (the boss world). Shields, run length and question types are left to the
