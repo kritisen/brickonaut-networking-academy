@@ -364,6 +364,8 @@ body[data-screen="debrief"] #screen-debrief, body[data-screen="map"] #screen-map
 .step.bad { background: var(--rose); border-color: var(--rose); color: #fff; }
 .step-line { flex: 0 0 26px; height: 2px; background: rgba(255, 255, 255, .15); }
 .q-prompt { margin: 18px 0 20px; font: 700 clamp(20px, 2.1vw, 26px)/1.35 var(--font); letter-spacing: -.005em; text-wrap: pretty; }
+/* long unbreakable tokens (hostnames, service tags, CIDR lists) may break anywhere rather than push a phone screen sideways */
+.q-prompt, .choice .txt, .order-item, .fb-answer, .fb-explain, .fb-order li, .fc-text { overflow-wrap: anywhere; }
 .q-body { flex: 1; }
 .q-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 22px; }
 .hint { color: var(--dim); font-size: 13px; }
@@ -682,7 +684,7 @@ table.best .star-ico { width: 15px; height: 15px; }
 }
 @media (max-width: 1180px) {
   .rank { display: none; }
-  .play:has(.feedback.open) { grid-template-columns: 1fr; grid-template-rows: auto auto; overflow-y: auto; }
+  .play:has(.feedback.open) { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; overflow-y: auto; }   /* minmax: a wide diagram must not stretch the column */
   .play { overflow-y: auto; }
   .q-card { overflow: visible; }
   .feedback.open { overflow: visible; }

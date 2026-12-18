@@ -337,6 +337,7 @@ Its phone checks (`tests/mobile_checks.mjs`, at 375×667, 390×844, 412×915 and
 - there is no horizontal page overflow, nothing visible past the viewport edge, and sideways scrolling only where it's designed in (map, diagrams, figures, prefix table)
 - the key controls are on screen and at least 44×44 px, and so is every other visible tap target (buttons, links, toggles, sequence rows, Journey dots); nothing is clipped at the screen edge except inside a designed scroll frame
 - the ship never covers the question or the feedback
+- on the 375 px iPhone SE, **every one of the 114 questions** is drilled: the question (stem, choices, steps or diagram) and, after a wrong answer, the feedback panel (explanation, the Learn button, the open concept figure), for each step of a multi-part scenario. None may cause page overflow or unexpected sideways scrolling, or push content past or clip it at the screen edge (missions shuffle their questions, so the fixed screens above only ever see a few)
 - the numeric field uses `inputmode="numeric"`, is at least 16 px (so iOS doesn't zoom), and sits in the upper half once focused; when the keyboard opens (a stubbed `visualViewport` shrinking to 34% of the screen plus a `resize` event) it moves up above the keyboard
 - a real touch drag moves a sequence step and ▲ moves it back
 - diagram nodes are at least 32 px across, the journey stage fills the width, and no keyboard hints show on touch

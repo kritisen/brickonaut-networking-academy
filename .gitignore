@@ -15,5 +15,6 @@ screenshots/*
 !screenshots/social-preview.png
 !screenshots/mobile/
 !screenshots/polish/
+!screenshots/databricksify/
 .DS_Store
 !screenshots/topbar-menu/
