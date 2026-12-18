@@ -255,6 +255,43 @@ export async function mobilePass(h, { audit = false } = {}) {
     if (!fr || fr.w < 44 || fr.h < 44 || !fr.inView || !fr.focus || fr.sel !== 4) problems.push(`${tw} Free roam off: "Turn on Free roam" must be focused, on screen and >= 44x44 after the jump: ${JSON.stringify(fr)}`);
     if (frm) report[ph.id + '-map-freeroam-off'].freeroam = fr;
     await evaluate(`ONA.store.importJSON(${JSON.stringify(savedJSON)}); ONA.game.selected = ${JSON.stringify(prevSel.sel)}; ONA.game.show('title'); ONA.game.show('map'); true`); await sleep(500);
+    // top-right ☰ menu (Repair Bay, Captain's Log), by touch: ☰ and both items >= 44x44 and on screen, the open menu
+    // inside the width (no sideways scroll), clear of the notch, not over the other top-bar buttons; a tap on an item
+    // opens its screen and closes the menu, a tap outside closes it
+    const mw = `mobile ${ph.label} ${ph.w}x${ph.h} / menu:`;
+    const tapAt = async (sel) => {
+      const c = await evaluate(`(() => { const n = document.querySelector(${JSON.stringify(sel)}); if (!n || !n.getClientRects().length) return null; const r = n.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
+      if (!c) { problems.push(`${mw} nothing to tap at ${sel}`); return; }
+      await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: c.x, y: c.y }] }); await sleep(40);
+      await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await sleep(250);
+    };
+    const MENU_GEO = `(() => { const R = (n) => { const r = n.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom }; };
+      const l = document.getElementById('tb-menu'), btn = document.getElementById('tb-menu-btn');
+      const others = [...document.querySelectorAll('#topbar .nav-btn, #topbar .icon-btn, #topbar .tb-stars')].filter((n) => n !== btn && n.getClientRects().length).map(R);
+      const m = l.hidden ? null : R(l);
+      return { open: !l.hidden, screen: ONA.game.screen, vw: innerWidth, docW: document.documentElement.scrollWidth, menu: m, bar: R(document.getElementById('topbar')),
+        hits: m ? others.filter((o) => Math.min(o.r, m.r) - Math.max(o.l, m.l) > 1 && Math.min(o.b, m.b) - Math.max(o.t, m.t) > 1).length : 0 }; })()`;
+    await tapAt('#tb-menu-btn');
+    let mg = await evaluate(MENU_GEO);
+    if (!mg.open) problems.push(`${mw} a tap on ☰ should open it`);
+    else {
+      await check('menu', ['#tb-menu-btn', '#tb-menu .tb-menu-item']);
+      mg = await evaluate(MENU_GEO);
+      if (mg.menu.l < 0 || mg.menu.r > mg.vw || mg.docW > mg.vw) problems.push(`${mw} open menu must fit the ${mg.vw}px width: ${JSON.stringify(mg)}`);
+      if (mg.menu.t < mg.bar.b) problems.push(`${mw} open menu should sit below the top bar (clear of the notch): ${JSON.stringify(mg)}`);
+      if (mg.hits) problems.push(`${mw} open menu covers ${mg.hits} top-bar button(s)`);
+      if (ph.id === 'se') await shot('mobile-all/se-menu-open');
+    }
+    await tapAt('#tb-menu [data-go="bay"]'); await sleep(400);
+    mg = await evaluate(MENU_GEO);
+    if (mg.open || mg.screen !== 'bay') problems.push(`${mw} tapping Repair Bay should open it and close the menu: ${JSON.stringify({ open: mg.open, screen: mg.screen })}`);
+    await tapAt('#tb-menu-btn'); await tapAt('#tb-menu [data-go="log"]'); await sleep(400);
+    mg = await evaluate(MENU_GEO);
+    if (mg.open || mg.screen !== 'log') problems.push(`${mw} tapping Captain's Log should open it and close the menu: ${JSON.stringify({ open: mg.open, screen: mg.screen })}`);
+    await tapAt('#tb-menu-btn'); await tapAt('#topbar .tb-stars');
+    mg = await evaluate(MENU_GEO);
+    if (mg.open || mg.screen !== 'log') problems.push(`${mw} a tap outside should close it and stay on the screen: ${JSON.stringify({ open: mg.open, screen: mg.screen })}`);
+    await evaluate(`ONA.game.show('map'); true`); await sleep(400);
     // briefing dialog
     await evaluate(`ONA.game.startRun(ONA.util.level(1), 'mission'); true`); await sleep(1500);
     await check('briefing', ['#dlg-next', '#dlg-skip']);

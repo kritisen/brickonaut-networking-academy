@@ -16,3 +16,4 @@ screenshots/*
 !screenshots/mobile/
 !screenshots/polish/
 .DS_Store
+!screenshots/topbar-menu/

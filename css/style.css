@@ -155,6 +155,26 @@ body[data-screen="debrief"] #screen-debrief, body[data-screen="map"] #screen-map
 @media (hover: hover) { .nav-btn:hover { color: var(--text); background: rgba(255, 255, 255, .05); } }
 .nav-btn.current { color: var(--text); border-color: var(--line-hi); background: rgba(79, 209, 255, .1); box-shadow: 0 0 18px rgba(79, 209, 255, .15) inset; }
 .badge { position: absolute; top: -4px; right: -4px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; background: var(--rose); color: #fff; font: 800 11px/20px var(--font); text-align: center; box-shadow: 0 0 12px rgba(255, 77, 109, .7); }
+/* top-right ☰ menu: Repair Bay + Captain's Log (js/game.js initMenu) */
+.tb-menu { position: relative; flex: none; }
+.tb-menu-btn { position: relative; }
+.tb-menu-btn.current, .tb-menu-btn[aria-expanded="true"] { border-color: var(--line-hi); background: rgba(79, 209, 255, .1); }
+.tb-menu-dot { position: absolute; top: 6px; right: 6px; width: 9px; height: 9px; border-radius: 50%; background: var(--rose); box-shadow: 0 0 0 2px rgba(8, 12, 36, .9), 0 0 10px rgba(255, 77, 109, .8); pointer-events: none; }
+.tb-menu-list {
+  position: absolute; z-index: 1; top: calc(100% + 10px); right: 0; width: 232px; max-width: calc(100vw - 24px); padding: 6px;
+  display: flex; flex-direction: column; gap: 2px; border-radius: 14px; border: 1px solid var(--line-hi);
+  background: linear-gradient(180deg, rgba(16, 24, 62, .97), rgba(8, 12, 36, .97)); box-shadow: var(--shadow);
+}
+.tb-menu-list[hidden] { display: none; }
+.tb-menu-item {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 0 12px; border-radius: 10px; cursor: pointer;
+  border: 1px solid transparent; background: transparent; color: var(--muted); font-weight: 700; font-size: 14px; text-align: left; white-space: nowrap;
+}
+.tb-menu-item svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.tb-menu-item:focus-visible, .tb-menu-item:hover { color: var(--text); background: rgba(255, 255, 255, .06); }
+.tb-menu-item.current { color: var(--text); border-color: var(--line-hi); background: rgba(79, 209, 255, .1); }
+.tb-menu-item .tb-menu-label { flex: 1; }
+.tb-menu-item .badge { position: static; flex: none; }
 
 /* ---------- title ---------- */
 #screen-title { display: grid; place-items: center; }
